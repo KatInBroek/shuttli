@@ -17,6 +17,12 @@ The home-screen name still comes from `branding/name.txt`. Store pages link the
 [privacy policy](https://katinbroek.github.io/shuttli/privacy.html), published from `site/` by the
 `pages` workflow.
 
+## Toolchain
+
+App Store Connect only accepts builds made with Xcode 26 (iOS 26 SDK) or later, and from April 2027 Xcode 27; the
+release job runs on the `macos-26` runner and fails early on an older Xcode. The bundle declares portrait on iPhone and all
+orientations on iPad, which App Store validation requires for iPad multitasking.
+
 ## Build numbers
 
 Both stores require a strictly increasing build number. Release scripts use `SHUTTLI_BUILD_NUMBER` if set,
