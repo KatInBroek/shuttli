@@ -1,0 +1,33 @@
+name: ios-screenshots
+# Manual: App Store screenshots (6.9" iPhone and 13" iPad) from fresh simulators.
+# Uses no secrets; download the "ios-app-store-screenshots" artifact afterwards.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - tools/mobile/ios_store_screenshots.sh
+      - apps/ios/UITests/StoreScreenshotTests.swift
+      - .github/workflows/ios-screenshots.yml
+permissions:
+  contents: read
+jobs:
+  screenshots:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+      - name: Record Apple toolchain
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes | grep -i ios
+      - name: Install pinned XcodeGen
+        run: bash tools/mobile/install_xcodegen.sh
+      - name: Generate screenshots
+        run: bash tools/mobile/ios_store_screenshots.sh
+      - name: Upload screenshots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ios-app-store-screenshots
+          path: target/ios-store-screenshots/
+          if-no-files-found: error

@@ -61,6 +61,13 @@ the secrets, and run a release to confirm.
    `draft` releases on the internal track; review and roll them out in Play Console. After that, choose
    `completed` to make uploads available to internal testers immediately.
 
+## Store screenshots
+
+App Store screenshots come from the manual `ios-screenshots` workflow (also run on pull requests that change it):
+fresh 6.9" iPhone and 13" iPad simulators, English, neutral status bar, via `tools/mobile/ios_store_screenshots.sh` and
+the `StoreScreenshotTests` UI test. Download the `ios-app-store-screenshots` artifact. Google Play screenshots are made
+on an Android emulator and kept outside the repository.
+
 ## First-time and per-store manual steps
 
 - The App Store Connect app record and Play Console app cannot be created through the APIs; they exist now. Once the Play app
