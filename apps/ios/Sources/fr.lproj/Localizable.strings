@@ -97,6 +97,7 @@
 "fingerprint_help" = "Sur %@, ouvrez État › Détails de connexion et comparez l’empreinte complète avant d’autoriser l’envoi.";
 "allow_sending" = "Autoriser l’envoi";
 "about" = "À propos";
+"privacy_policy" = "Politique de confidentialité";
 "refresh" = "Actualiser l’historique";
 "refresh_unavailable" = "Impossible de demander l’historique. Vérifiez la connexion.";
 "content_types" = "Types de contenu";

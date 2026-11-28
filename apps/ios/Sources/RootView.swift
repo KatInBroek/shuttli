@@ -380,6 +380,7 @@ private struct SettingsView: View {
                 Section("about") {
                     Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "")
                     LabeledContent("app_version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
+                    Link("privacy_policy", destination: URL(string: "https://katinbroek.github.io/shuttli/privacy")!)
                 }
             }.navigationTitle("settings")
                 .onAppear { limitDraft = String(state.historyLimit) }

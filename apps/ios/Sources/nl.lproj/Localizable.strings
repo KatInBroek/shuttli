@@ -97,6 +97,7 @@
 "fingerprint_help" = "Open op %@ Status › Verbindingsdetails en vergelijk de volledige vingerafdruk voordat je verzenden toestaat.";
 "allow_sending" = "Verzenden toestaan";
 "about" = "Over";
+"privacy_policy" = "Privacybeleid";
 "refresh" = "Geschiedenis vernieuwen";
 "refresh_unavailable" = "Kan de geschiedenis niet opvragen. Controleer de verbinding.";
 "content_types" = "Inhoudstypen";
