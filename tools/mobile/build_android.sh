@@ -30,6 +30,11 @@ for mapping in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
     mkdir -p "$dest"
     cp "target/$target/release/libshuttli_mobile_ffi.so" "$dest/"
 done
+if [[ ${1:-} == --store-bundle ]]; then
+    # Store release: only the signed bundle (signing comes from release_android.sh).
+    (cd apps/android && ./gradlew --no-daemon --stacktrace bundleRelease)
+    exit 0
+fi
 (cd apps/android && ./gradlew --no-daemon --stacktrace testDebugUnitTest assembleDebug assembleRelease bundleRelease)
 python3 - "$repo_dir" <<'PY'
 import hashlib

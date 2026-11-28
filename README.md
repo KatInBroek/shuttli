@@ -15,7 +15,7 @@ Peer-to-peer clipboard sync with per-device permissions and verified delivery.
 | Android 10+ · ARM64 / x86_64 | Debug-signed test APK; unsigned release APK/AAB for external signing |
 | iOS 16+ · iPhone / iPad | Unsigned device IPA; sign for your device before installation |
 
-[Ubuntu installation](docs/install/ubuntu.md) · [Windows installation](docs/install/windows.md) · [Android](docs/mobile/android.md) · [iOS signing and installation](docs/mobile/ios.md)
+[Ubuntu installation](docs/install/ubuntu.md) · [Windows installation](docs/install/windows.md) · [Android](docs/mobile/android.md) · [iOS signing and installation](docs/mobile/ios.md) · [Store releases](docs/mobile/release.md)
 
 This is a **preview release**. macOS packages and Linux ARM64
 packages are not yet published. Tailscale must be installed separately.

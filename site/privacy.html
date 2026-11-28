@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shuttli privacy policy</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<p><a href="./">Shuttli</a></p>
+<h1>Privacy policy</h1>
+<p class="meta">Applies to the Shuttli apps for iOS, Android, macOS, Linux and Windows. Last updated: 28 November 2026.</p>
+
+<h2>Summary</h2>
+<p>Shuttli copies clipboard text and images directly between devices that you own and have allowed.
+The developer runs no Shuttli server and does not receive, store or analyse your clipboard content,
+device list or usage. The apps contain no advertising, analytics or crash-reporting services.</p>
+
+<h2>What the app handles and where it goes</h2>
+<ul>
+<li><strong>Clipboard text and images.</strong> On iOS and Android the app reads the clipboard only when you
+tap its paste control, and writes to it only when you choose <em>Copy</em>. Content you send travels
+directly to the devices you have allowed, over an encrypted TLS 1.3 connection inside your own
+Tailscale network. It is not sent to the developer or to any other party.</li>
+<li><strong>History.</strong> Recent items are kept on your device for the history feature: text in memory only,
+images in an encrypted temporary cache. You can turn history off or clear it in Settings. History is
+lost when the app process ends.</li>
+<li><strong>Device identity and permissions.</strong> Each device creates its own cryptographic identity and stores
+your per-device permissions locally. On mobile these files are excluded from device backups.</li>
+<li><strong>Network addresses.</strong> To find your other devices, the app uses addresses and device names
+provided by the Tailscale app on your device. They are used only to connect to your own devices.</li>
+</ul>
+
+<h2>Third parties</h2>
+<p>Shuttli relies on <a href="https://tailscale.com/">Tailscale</a>, which you install and sign in to
+separately. Tailscale's handling of your data is governed by
+<a href="https://tailscale.com/privacy-policy">its own privacy policy</a>. App stores (Apple App Store,
+Google Play) may collect information about downloads and installs under their own policies.</p>
+
+<h2>Data sharing, sale and tracking</h2>
+<p>The developer does not collect personal data, so it does not share, sell or use it for tracking.</p>
+
+<h2>Children</h2>
+<p>Shuttli is a general utility and is not directed at children. It does not knowingly collect data from anyone.</p>
+
+<h2>Your choices</h2>
+<p>You decide which devices may send to or receive from each device, and you can revoke those permissions at
+any time. Uninstalling the app removes its local identity, permissions and cached content from that device.</p>
+
+<h2>Changes and contact</h2>
+<p>Changes to this policy are published on this page and in the
+<a href="https://github.com/KatInBroek/shuttli">source repository</a>, where the full history is visible.
+For questions, open an issue in the
+<a href="https://github.com/KatInBroek/shuttli/issues">project issue tracker</a>; report security problems as described in the
+<a href="https://github.com/KatInBroek/shuttli/blob/main/SECURITY.md">security policy</a>.</p>
+</main>
+</body>
+</html>
