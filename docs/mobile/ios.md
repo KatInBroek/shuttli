@@ -72,6 +72,10 @@ Design waiting/discovery, identity/consent, paste preview, per-target progress, 
 
 ## Building and installing a personal test build
 
+Signed builds for TestFlight are produced by the `mobile-release` workflow; see
+[store releases](release.md). The steps below build an unsigned package for self-signing.
+
+
 On a Mac with Xcode, run `bash tools/mobile/install_xcodegen.sh`, then
 `bash tools/mobile/build_ios.sh`. This builds the simulator app and an unsigned
 arm64 device package at `target/mobile-ios/shuttli-device-unsigned.ipa`, with a

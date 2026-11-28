@@ -1,6 +1,6 @@
 # Android foreground app specification
 
-Status: Android app and shared SDK implemented; emulator tests and unsigned APK/AAB packages pass, but real-device Tailscale acceptance remains pending. The [mobile feature specification](feature-spec.md) owns product requirements. [Issue #52](https://github.com/KatInBroek/shuttli/issues/52). Prerequisite: [shared SDK](shared-sdk.md); [iOS specification](ios.md) is independent.
+Status: Android app and shared SDK implemented; emulator tests and unsigned APK/AAB packages pass, but real-device Tailscale acceptance remains pending. Signed store builds go to the Google Play internal testing track; see [store releases](release.md). The [mobile feature specification](feature-spec.md) owns product requirements. [Issue #52](https://github.com/KatInBroek/shuttli/issues/52). Prerequisite: [shared SDK](shared-sdk.md); [iOS specification](ios.md) is independent.
 
 ## Scope and platform
 
