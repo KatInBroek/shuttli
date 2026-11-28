@@ -397,7 +397,7 @@ class Window(Gtk.ApplicationWindow):
             group = self.group(self.t('ui.tailnet'))
             if not self.peers:
                 self.row(group, self.t('devices.empty'))
-            for peer in self.peers:
+            for peer in sorted(self.peers, key=lambda peer: not peer['online']):
                 policy = self.settings['peers'].get(peer['id'], DEFAULT_POLICY)
                 button = Gtk.Button()
                 button.add_css_class('row-button')

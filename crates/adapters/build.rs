@@ -4,7 +4,14 @@ fn main() {
         let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
         let compiler = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap())
             .join("Microsoft.NET/Framework64/v4.0.30319/csc.exe");
-        let helper = out.ancestors().nth(3).unwrap().join("shuttli-windows.exe");
+        // OUT_DIR is <profile>/build/<pkg>-<hash>/out, or <profile>/build/<pkg>/<hash>/out since
+        // Cargo 1.100; place the helper next to the binaries in <profile>.
+        let helper = out
+            .ancestors()
+            .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+            .and_then(std::path::Path::parent)
+            .expect("OUT_DIR inside a Cargo build directory")
+            .join("shuttli-windows.exe");
         let source = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
             .join("native")
             .join("windows")
