@@ -98,6 +98,7 @@
     <string name="fingerprint_help">On %1$s, open Status › Connection details and compare the full fingerprint before allowing sending.</string>
     <string name="allow_sending">Allow sending</string>
     <string name="about">About</string>
+    <string name="privacy_policy">Privacy policy</string>
     <string name="refresh">Refresh history</string>
     <string name="refresh_unavailable">Could not request history. Check the device connection.</string>
     <string name="content_types">Content types</string>

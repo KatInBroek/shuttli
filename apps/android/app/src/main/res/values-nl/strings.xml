@@ -98,6 +98,7 @@
     <string name="fingerprint_help">Open op %1$s Status › Verbindingsdetails en vergelijk de volledige vingerafdruk voordat je verzenden toestaat.</string>
     <string name="allow_sending">Verzenden toestaan</string>
     <string name="about">Over</string>
+    <string name="privacy_policy">Privacybeleid</string>
     <string name="refresh">Geschiedenis vernieuwen</string>
     <string name="refresh_unavailable">Kan de geschiedenis niet opvragen. Controleer de verbinding.</string>
     <string name="content_types">Inhoudstypen</string>

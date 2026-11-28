@@ -97,6 +97,7 @@
 "fingerprint_help" = "Öffne auf %@ Status › Verbindungsdetails und vergleiche den vollständigen Fingerabdruck, bevor du Senden erlaubst.";
 "allow_sending" = "Senden erlauben";
 "about" = "Über";
+"privacy_policy" = "Datenschutzerklärung";
 "refresh" = "Verlauf aktualisieren";
 "refresh_unavailable" = "Verlauf konnte nicht angefordert werden. Prüfe die Verbindung.";
 "content_types" = "Inhaltstypen";

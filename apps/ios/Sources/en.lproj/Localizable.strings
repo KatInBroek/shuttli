@@ -97,6 +97,7 @@
 "fingerprint_help" = "On %@, open Status › Connection details and compare the full fingerprint before allowing sending.";
 "allow_sending" = "Allow sending";
 "about" = "About";
+"privacy_policy" = "Privacy policy";
 "refresh" = "Refresh history";
 "refresh_unavailable" = "Could not request history. Check the device connection.";
 "content_types" = "Content types";

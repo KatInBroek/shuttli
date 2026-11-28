@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 import uniffi.shuttli_mobile_ffi.*
 import java.text.DateFormat
 import java.util.Date
+import androidx.compose.ui.platform.LocalUriHandler
 
 @Composable
 internal fun ShuttliScreen(state: MobileAppState, activity: Activity) {
@@ -380,6 +381,8 @@ private fun SettingsPage(data: UiSnapshot, state: MobileAppState, activity: Acti
         item { SettingsSection(stringResource(R.string.about)) {
             Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(R.string.app_version, BuildConfig.VERSION_NAME), style = MaterialTheme.typography.bodySmall)
+            val uriHandler = LocalUriHandler.current
+            TextButton(onClick = { uriHandler.openUri(PRIVACY_POLICY_URL) }) { Text(stringResource(R.string.privacy_policy)) }
         } }
         data.actionStatus?.let { item { Text(actionText(it)) } }
     }
@@ -388,6 +391,8 @@ private fun SettingsPage(data: UiSnapshot, state: MobileAppState, activity: Acti
         confirmButton = { TextButton(onClick = { state.clearHistory(); confirm = false }) { Text(stringResource(R.string.clear)) } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.cancel)) } })
 }
+
+private const val PRIVACY_POLICY_URL = "https://katinbroek.github.io/shuttli/privacy"
 
 private fun time(value: ULong): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(value.toLong()))
 
