@@ -47,7 +47,11 @@ metadata = json.loads(subprocess.check_output(
     ['cargo', 'metadata', '--locked', '--format-version', '1', '--no-deps'], text=True))
 version = next(package['version'] for package in metadata['packages']
                if package['name'] == 'shuttli-mobile-ffi')
-Path(sys.argv[2]).write_text(f'SHUTTLI_PRODUCT_NAME = {name}\nMARKETING_VERSION = {version}\nCURRENT_PROJECT_VERSION = 4\n', encoding='utf-8')
+import os
+build = os.environ.get('SHUTTLI_BUILD_NUMBER', '4')
+if not build.isdigit():
+    raise SystemExit('SHUTTLI_BUILD_NUMBER must be a positive integer')
+Path(sys.argv[2]).write_text(f'SHUTTLI_PRODUCT_NAME = {name}\nMARKETING_VERSION = {version}\nCURRENT_PROJECT_VERSION = {build}\n', encoding='utf-8')
 PY
 
 for target in "$device_target" "$simulator_target"; do
@@ -66,6 +70,8 @@ xcodebuild -create-xcframework \
   -output "$generated/ShuttliMobile.xcframework"
 
 (cd apps/ios && xcodegen generate)
+# Store releases sign and archive the generated project themselves (release_ios.sh).
+[[ ${1:-} == --generate-only ]] && exit 0
 xcodebuild -project apps/ios/Shuttli.xcodeproj -scheme Shuttli \
   -destination 'generic/platform=iOS Simulator' -sdk iphonesimulator \
   -derivedDataPath target/ios-derived \
