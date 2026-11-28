@@ -17,6 +17,10 @@ Peer-to-peer clipboard sync with per-device permissions and verified delivery.
 
 [Ubuntu installation](docs/install/ubuntu.md) · [Windows installation](docs/install/windows.md) · [Android](docs/mobile/android.md) · [iOS signing and installation](docs/mobile/ios.md) · [Store releases](docs/mobile/release.md)
 
+**App stores:** the mobile apps are listed as *Shuttli Clipboard*. They are in internal testing on Google Play and
+TestFlight; public availability follows store review. See [Store releases](docs/mobile/release.md).
+Support and privacy policy: [katinbroek.github.io/shuttli](https://katinbroek.github.io/shuttli/).
+
 This is a **preview release**. macOS packages and Linux ARM64
 packages are not yet published. Tailscale must be installed separately.
 

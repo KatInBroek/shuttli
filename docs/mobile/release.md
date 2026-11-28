@@ -1,6 +1,7 @@
 # Mobile store releases
 
-Status: TestFlight (internal) and the Google Play internal testing track. Public App Store review and
+Status: TestFlight (internal) and the Google Play internal testing track. Google Play: 0.1.4 is available to internal testers and the
+store listing and policy declarations are in review. App Store Connect: the app record, internal tester group and signing are set up. Public App Store review and
 Play production access are separate release decisions that follow the real-device gates in the
 [iOS plan](ios-development-plan.md) and [Android specification](android.md).
 
@@ -56,7 +57,9 @@ the secrets, and run a release to confirm.
 
 ## First-time and per-store manual steps
 
-- The App Store Connect app record and Play Console app cannot be created through the APIs; they exist now.
+- The App Store Connect app record and Play Console app cannot be created through the APIs; they exist now. Once the Play app
+  existed, the first bundle could be uploaded through the API; no manual upload was needed.
+- Both apps link the privacy policy from Settings → About, as Google Play requires an in-app link.
 - Play App Signing: the first bundle enrolls the upload key; Google then manages the app signing key.
 - Before broader testing, complete the store questionnaires in each console (app privacy / data safety,
   content rating, target audience, export compliance). The iOS build declares
