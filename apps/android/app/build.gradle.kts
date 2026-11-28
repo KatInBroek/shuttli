@@ -12,7 +12,8 @@ android {
         applicationId = "org.katinbroek.shuttli"
         minSdk = 29
         targetSdk = 36
-        versionCode = 4
+        // Store uploads need a strictly increasing code; release scripts pass one.
+        versionCode = System.getenv("SHUTTLI_BUILD_NUMBER")?.toInt() ?: 4
         versionName = rootProject.file("../../Cargo.toml").readText()
             .substringAfter("[workspace.package]").substringBefore("\n[")
             .lineSequence().first { it.trimStart().startsWith("version =") }
@@ -20,9 +21,24 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resValue("string", "app_name", rootProject.file("../../branding/name.txt").readText().trim())
     }
+    // Release signing is configured only from the environment (see docs/mobile/release.md).
+    // Without it the release outputs stay unsigned, as in ordinary CI builds.
+    val uploadKeystore = System.getenv("SHUTTLI_UPLOAD_KEYSTORE")
+    if (uploadKeystore != null) {
+        signingConfigs.create("upload") {
+            storeFile = file(uploadKeystore)
+            storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+            keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+        }
+    }
     buildTypes {
         debug { enableUnitTestCoverage = true; enableAndroidTestCoverage = true }
-        release { isMinifyEnabled = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro") }
+        release {
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (uploadKeystore != null) signingConfig = signingConfigs.getByName("upload")
+        }
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
