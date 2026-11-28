@@ -98,6 +98,7 @@
     <string name="fingerprint_help">Sur %1$s, ouvrez État › Détails de connexion et comparez l’empreinte complète avant d’autoriser l’envoi.</string>
     <string name="allow_sending">Autoriser l’envoi</string>
     <string name="about">À propos</string>
+    <string name="privacy_policy">Politique de confidentialité</string>
     <string name="refresh">Actualiser l’historique</string>
     <string name="refresh_unavailable">Impossible de demander l’historique. Vérifiez la connexion.</string>
     <string name="content_types">Types de contenu</string>

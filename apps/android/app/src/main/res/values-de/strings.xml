@@ -98,6 +98,7 @@
     <string name="fingerprint_help">Öffne auf %1$s Status › Verbindungsdetails und vergleiche den vollständigen Fingerabdruck, bevor du Senden erlaubst.</string>
     <string name="allow_sending">Senden erlauben</string>
     <string name="about">Über</string>
+    <string name="privacy_policy">Datenschutzerklärung</string>
     <string name="refresh">Verlauf aktualisieren</string>
     <string name="refresh_unavailable">Verlauf konnte nicht angefordert werden. Prüfe die Verbindung.</string>
     <string name="content_types">Inhaltstypen</string>
