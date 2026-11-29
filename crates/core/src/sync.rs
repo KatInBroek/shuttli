@@ -118,6 +118,9 @@ impl SyncCore {
         self.peers.insert(id, key);
         Ok(())
     }
+    pub fn forget(&mut self, id: DeviceId) {
+        self.peers.remove(&id);
+    }
     fn policy(&self, id: DeviceId) -> PeerPolicy {
         self.peers
             .get(&id)

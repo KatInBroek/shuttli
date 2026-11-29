@@ -171,6 +171,14 @@ impl Store for SqlStore {
         self.db.execute("INSERT INTO peers(id,info) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET info=excluded.info",params![p.id,encoded(p)?]).map_err(err)?;
         Ok(())
     }
+    fn forget_peers(&mut self, ids: &[String]) -> Result<()> {
+        let tx = self.db.transaction().map_err(err)?;
+        for id in ids {
+            tx.execute("DELETE FROM peers WHERE id=?1", params![id])
+                .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
     fn reserve(&mut self, e: EventId) -> Result<bool> {
         if e.seq > i64::MAX as u64 {
             return Err("sequence exhausted".into());

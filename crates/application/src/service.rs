@@ -118,6 +118,24 @@ impl Service {
     pub async fn cleanup(&self) -> Result<()> {
         self.store.call(|s| s.clear()).await
     }
+    /// Removes device records only; per-device permissions stay in settings so a
+    /// device that comes back keeps them.
+    async fn forget_peers(&self, ids: Vec<String>) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let stored = ids.clone();
+        self.store.call(move |s| s.forget_peers(&stored)).await?;
+        let mut state = self.state.borrow_mut();
+        state.peers.retain(|p| !ids.contains(&p.id));
+        for id in &ids {
+            if let Ok(id) = parse_id(id) {
+                state.core.forget(id);
+            }
+        }
+        state.sequence += 1;
+        Ok(())
+    }
     pub async fn tick(&self) {
         if self.stopping.get() {
             return;
@@ -334,7 +352,40 @@ impl Service {
                 };
                 let _ = reply.send(result);
             }
+            NetworkEvent::Tailnet { members } => {
+                // An empty roster more likely means a bad snapshot than an empty tailnet.
+                if members.is_empty() {
+                    return Ok(());
+                }
+                let stale = self
+                    .state
+                    .borrow()
+                    .peers
+                    .iter()
+                    .filter(|p| {
+                        !p.online
+                            && p.address
+                                .parse::<std::net::SocketAddr>()
+                                .is_ok_and(|a| !members.contains(&a.ip()))
+                    })
+                    .map(|p| p.id.clone())
+                    .collect();
+                self.forget_peers(stale).await?;
+            }
             NetworkEvent::Peer(peer) => {
+                if peer.online {
+                    // A Tailscale address belongs to one node, so an authenticated
+                    // new identity there supersedes offline records (reinstalls).
+                    let stale = self
+                        .state
+                        .borrow()
+                        .peers
+                        .iter()
+                        .filter(|p| p.id != peer.id && !p.online && p.address == peer.address)
+                        .map(|p| p.id.clone())
+                        .collect();
+                    self.forget_peers(stale).await?;
+                }
                 let p = peer.clone();
                 self.store.call(move |s| s.peer(&p)).await?;
                 let known = {

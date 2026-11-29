@@ -12,6 +12,8 @@ pub struct Tailnet {
     pub own: IpAddr,
     pub name: String,
     pub peers: Vec<IpAddr>,
+    /// All tailnet members including offline ones, for pruning removed devices.
+    pub members: Vec<IpAddr>,
 }
 pub fn command_output(program: &str, args: &[&str]) -> Result<Vec<u8>> {
     let mut child = Command::new(program)
@@ -71,16 +73,21 @@ fn parse(bytes: &[u8]) -> Result<Tailnet> {
         v.as_array()?.iter().filter_map(|v|v.as_str()?.parse::<IpAddr>().ok()).find(|ip|matches!(ip,IpAddr::V4(a)if a.octets()[0]==100&&(64..=127).contains(&a.octets()[1])))
     }
     let own = ipv4(&v["TailscaleIPs"]).ok_or("no Tailscale IPv4 address")?;
-    let peers = v["Peer"]
+    let all: Vec<&Value> = v["Peer"]
         .as_object()
-        .map(|p| {
-            p.values()
-                .filter(|p| p["Online"] == true)
-                .filter_map(|p| ipv4(&p["TailscaleIPs"]))
-                .take(256)
-                .collect()
-        })
+        .map(|p| p.values().collect())
         .unwrap_or_default();
+    let peers = all
+        .iter()
+        .filter(|p| p["Online"] == true)
+        .filter_map(|p| ipv4(&p["TailscaleIPs"]))
+        .take(256)
+        .collect();
+    let members = all
+        .iter()
+        .filter_map(|p| ipv4(&p["TailscaleIPs"]))
+        .take(4096)
+        .collect();
     let name = v["Self"]["HostName"]
         .as_str()
         .unwrap_or(shuttli_brand::NAME)
@@ -88,7 +95,12 @@ fn parse(bytes: &[u8]) -> Result<Tailnet> {
         .filter(|c| !c.is_control())
         .take(64)
         .collect();
-    Ok(Tailnet { own, name, peers })
+    Ok(Tailnet {
+        own,
+        name,
+        peers,
+        members,
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -97,5 +109,6 @@ mod tests {
     fn candidates_never_include_lan_or_offline() {
         let n=parse(br#"{"BackendState":"Running","TailscaleIPs":["100.64.0.1"],"Self":{"HostName":"A"},"Peer":{"a":{"Online":true,"TailscaleIPs":["10.0.0.1"]},"b":{"Online":true,"TailscaleIPs":["100.64.0.2"]},"c":{"Online":false,"TailscaleIPs":["100.64.0.3"]}}}"#).unwrap();
         assert_eq!(n.peers.len(), 1);
+        assert_eq!(n.members.len(), 2);
     }
 }

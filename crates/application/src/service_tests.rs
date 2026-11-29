@@ -136,6 +136,9 @@ impl Store for MemoryStore {
     fn peer(&mut self, _: &PeerInfo) -> Result<()> {
         Ok(())
     }
+    fn forget_peers(&mut self, _: &[String]) -> Result<()> {
+        Ok(())
+    }
     fn reserve(&mut self, _: EventId) -> Result<bool> {
         Ok(true)
     }
@@ -1101,4 +1104,56 @@ fn offline_copies_stay_in_local_history_without_sends_or_cancellation_notices() 
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].direction, "local");
     assert!(h.notices.try_recv().is_err());
+}
+
+fn peer_at(id: &str, address: &str, online: bool) -> NetworkEvent {
+    NetworkEvent::Peer(PeerInfo {
+        id: id.repeat(32),
+        name: "Laptop".into(),
+        address: address.into(),
+        online,
+        capabilities: shuttli_model::mobile::Capabilities::legacy_desktop(),
+    })
+}
+fn device_ids(h: &Harness) -> Vec<String> {
+    let Answer::Devices { devices, .. } = h.command(Action::Devices) else {
+        panic!()
+    };
+    devices.into_iter().map(|d| d.id).collect()
+}
+
+#[test]
+fn new_identity_at_same_tailnet_address_replaces_offline_records() {
+    let h = Harness::new();
+    h.network.lock().unwrap().input.extend([
+        peer_at("03", "100.64.0.9:45987", false),
+        peer_at("04", "100.64.0.9:45987", true),
+    ]);
+    block_on(h.app.tick());
+    assert_eq!(device_ids(&h), ["02".repeat(32), "04".repeat(32)]);
+    // Permissions of the forgotten record are kept for when it returns.
+    assert!(h.settings().peers.contains_key(&"03".repeat(32)));
+}
+
+#[test]
+fn offline_devices_that_left_the_tailnet_are_forgotten() {
+    let h = Harness::new();
+    let member: std::net::IpAddr = "100.64.0.10".parse().unwrap();
+    h.network.lock().unwrap().input.extend([
+        peer_at("03", "100.64.0.9:45987", false),
+        peer_at("04", "100.64.0.10:45987", false),
+        NetworkEvent::Tailnet { members: vec![] },
+    ]);
+    block_on(h.app.tick());
+    assert_eq!(device_ids(&h).len(), 3, "an empty roster prunes nothing");
+    h.network
+        .lock()
+        .unwrap()
+        .input
+        .push_back(NetworkEvent::Tailnet {
+            members: vec![member],
+        });
+    block_on(h.app.tick());
+    // 02 is online (and has no Tailscale address); 04 is still a member.
+    assert_eq!(device_ids(&h), ["02".repeat(32), "04".repeat(32)]);
 }
