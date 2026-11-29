@@ -163,5 +163,6 @@
   "appearance.label": "Weergave",
   "appearance.system": "Systeem",
   "appearance.light": "Licht",
-  "appearance.dark": "Donker"
+  "appearance.dark": "Donker",
+  "devices.not_sending_here": "{name} verstuurt niet naar dit apparaat. Zet op {name} verzenden naar dit apparaat aan."
 }

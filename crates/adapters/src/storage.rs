@@ -370,6 +370,7 @@ mod tests {
                     address: "100.64.0.1:45987".into(),
                     online: false,
                     capabilities: shuttli_model::mobile::Capabilities::desktop(),
+                    sends_here: None,
                 })
                 .unwrap();
         }

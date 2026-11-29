@@ -163,5 +163,6 @@
   "appearance.label": "Darstellung",
   "appearance.system": "System",
   "appearance.light": "Hell",
-  "appearance.dark": "Dunkel"
+  "appearance.dark": "Dunkel",
+  "devices.not_sending_here": "{name} sendet nicht an dieses Gerät. Aktiviere auf {name} das Senden an dieses Gerät."
 }

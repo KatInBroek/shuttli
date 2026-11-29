@@ -68,7 +68,7 @@
     <string name="history_updating">Updating history list</string>
     <string name="history_receiving">Receiving content</string>
     <string name="history_updated">History list updated</string>
-    <string name="history_denied">History access denied</string>
+    <string name="history_denied">Not sharing history with this phone. Check that computer\'s sending settings for this phone.</string>
     <string name="history_failed">Could not retrieve history</string>
     <string name="history_paused">History reception paused</string>
     <string name="history_unavailable">History source unavailable</string>

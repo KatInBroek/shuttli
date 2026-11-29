@@ -79,6 +79,7 @@ fn peer(id: DeviceId, name: String, address: SocketAddr) -> PeerInfo {
         address: address.to_string(),
         online: true,
         capabilities: Capabilities::legacy_desktop(),
+        sends_here: None,
     }
 }
 struct Outbound {
@@ -695,6 +696,7 @@ async fn disconnected(s: &Shared, id: DeviceId, live: &Arc<std::sync::atomic::At
     {
         if let Some(mut v) = sessions.remove(&id) {
             v.peer.online = false;
+            v.peer.sends_here = None;
             drop(sessions);
             let _ = s.events.send(NetworkEvent::Peer(v.peer)).await;
         }
@@ -734,6 +736,58 @@ async fn direct_roster(s: &Shared, receiver: DeviceId) -> Vec<PeerHint> {
         })
         .collect()
 }
+/// A peer sends its peer list (renewed every 30 seconds) only while its sending to
+/// us is allowed, so recent lists mean "sending here" without another frame.
+struct SendsHere {
+    supported: bool,
+    connected: Instant,
+    last_list: Option<Instant>,
+    reported: Option<bool>,
+}
+impl SendsHere {
+    // Tolerates one missed 30-second renewal (busy app, notices held during transfers).
+    const FRESH: Duration = Duration::from_secs(75);
+    const GRACE: Duration = Duration::from_secs(12);
+    fn new(capabilities: Capabilities) -> Self {
+        Self {
+            supported: capabilities.peer_hints,
+            connected: Instant::now(),
+            last_list: None,
+            reported: None,
+        }
+    }
+    fn peer_list_received(&mut self) {
+        self.last_list = Some(Instant::now());
+    }
+    fn current(&self) -> Option<bool> {
+        if !self.supported {
+            None
+        } else if self.last_list.is_some_and(|t| t.elapsed() < Self::FRESH) {
+            Some(true)
+        } else if self.connected.elapsed() >= Self::GRACE {
+            Some(false)
+        } else {
+            None
+        }
+    }
+    async fn report(&mut self, s: &Shared, id: DeviceId, live: &Arc<AtomicBool>) {
+        let current = self.current();
+        if current == self.reported {
+            return;
+        }
+        let peer = {
+            let mut sessions = s.sessions.lock().await;
+            let Some(v) = sessions.get_mut(&id).filter(|v| Arc::ptr_eq(&v.live, live)) else {
+                return;
+            };
+            v.peer.sends_here = current;
+            v.peer.clone()
+        };
+        if s.events.try_send(NetworkEvent::Peer(peer)).is_ok() {
+            self.reported = current;
+        }
+    }
+}
 async fn serve_v2_session(
     s: &Shared,
     tls: &mut impl Duplex,
@@ -754,7 +808,9 @@ async fn serve_v2_session(
     let mut renew_roster = Instant::now();
     let mut last_history_revision: Option<(u64, u64)> = None;
     let mut next_roster_check = Instant::now();
+    let mut sends_here = SendsHere::new(capabilities);
     while live.load(Ordering::SeqCst) {
+        sends_here.report(s, id, live).await;
         if !capabilities.accept_live_offer {
             if let Some(out) = s.pending.lock().await.remove(&id) {
                 report(
@@ -829,6 +885,7 @@ async fn serve_v2_session(
                 if leader {
                     return Err("live response timeout".into());
                 }
+                sends_here.report(s, id, live).await;
                 continue;
             };
             if matches!(
@@ -836,6 +893,10 @@ async fn serve_v2_session(
                 FrameV2::PeerList { .. } | FrameV2::HistoryChanged { .. }
             ) {
                 shuttli_transport::validate_notice(&frame, s.identity.id, id)?;
+                if matches!(frame, FrameV2::PeerList { .. }) {
+                    sends_here.peer_list_received();
+                }
+                sends_here.report(s, id, live).await;
                 continue;
             }
             break frame;
@@ -1696,6 +1757,7 @@ mod delivery_tests {
                     address: "fixture".into(),
                     online: true,
                     capabilities: Capabilities::legacy_desktop(),
+                    sends_here: None,
                 }))
                 .ok()
                 .unwrap();
@@ -1956,5 +2018,40 @@ mod delivery_tests {
                 DeliveryState::Unknown
             );
         }
+    }
+}
+#[cfg(test)]
+mod sends_here_tests {
+    use super::*;
+    fn aged(capabilities: Capabilities, connected_secs: u64, list_secs: Option<u64>) -> SendsHere {
+        let now = Instant::now();
+        let mut state = SendsHere::new(capabilities);
+        state.connected = now - Duration::from_secs(connected_secs);
+        state.last_list = list_secs.map(|secs| now - Duration::from_secs(secs));
+        state
+    }
+    #[test]
+    fn recent_peer_lists_mean_sending_and_silence_means_not_after_grace() {
+        let live = Capabilities::live();
+        assert_eq!(aged(live, 2, None).current(), None, "still in grace period");
+        assert_eq!(aged(live, 2, Some(1)).current(), Some(true));
+        assert_eq!(aged(live, 300, Some(20)).current(), Some(true));
+        assert_eq!(
+            aged(live, 300, Some(60)).current(),
+            Some(true),
+            "one renewal missed"
+        );
+        assert_eq!(
+            aged(live, 300, Some(90)).current(),
+            Some(false),
+            "renewals stopped"
+        );
+        assert_eq!(aged(live, 30, None).current(), Some(false));
+        let legacy = Capabilities::legacy_desktop();
+        assert_eq!(
+            aged(legacy, 300, None).current(),
+            None,
+            "no peer lists to infer from"
+        );
     }
 }

@@ -143,6 +143,10 @@ pub struct PeerInfo {
     pub online: bool,
     #[serde(default = "crate::mobile::Capabilities::legacy_desktop")]
     pub capabilities: crate::mobile::Capabilities,
+    /// Whether this online peer currently sends to us, inferred from its peer-list
+    /// notices (sent only while its sending to us is allowed). `None` = unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends_here: Option<bool>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipboardStamp {
