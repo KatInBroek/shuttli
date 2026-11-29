@@ -15,10 +15,10 @@ mkdir -p "$out"
 
 bash tools/mobile/build_ios.sh --generate-only
 
-# device-key | preferred device types (first available wins) | expected portrait size
+# device-key | device name shown in the app | preferred device types (first available wins) | expected portrait size
 devices=(
-  "iphone-6.9|iPhone 17 Pro Max,iPhone 16 Pro Max|1320x2868"
-  "ipad-13|iPad Pro 13-inch (M5),iPad Pro 13-inch (M4)|2064x2752"
+  "iphone-6.9|iPhone|iPhone 17 Pro Max,iPhone 16 Pro Max|1320x2868"
+  "ipad-13|iPad|iPad Pro 13-inch (M5),iPad Pro 13-inch (M4)|2064x2752"
 )
 runtime=$(xcrun simctl list runtimes -j | python3 -c '
 import json, sys
@@ -32,14 +32,15 @@ cleanup() { for id in "${created[@]:-}"; do [[ -n $id ]] && xcrun simctl delete 
 trap cleanup EXIT
 
 for entry in "${devices[@]}"; do
-  IFS='|' read -r key candidates expected <<<"$entry"
+  IFS='|' read -r key display_name candidates expected <<<"$entry"
   type_id=$(xcrun simctl list devicetypes -j | CANDIDATES="$candidates" python3 -c '
 import json, os, sys
 types = {t["name"]: t["identifier"] for t in json.load(sys.stdin)["devicetypes"]}
 for name in os.environ["CANDIDATES"].split(","):
     if name in types: print(types[name]); break
 else: raise SystemExit("None of these device types is available: " + os.environ["CANDIDATES"])')
-  udid=$(xcrun simctl create "shuttli-store-$key" "$type_id" "$runtime")
+  # The app shows the device name in Settings, so give it a plain one.
+  udid=$(xcrun simctl create "$display_name" "$type_id" "$runtime")
   created+=("$udid")
   xcrun simctl boot "$udid"
   xcrun simctl bootstatus "$udid" -b >/dev/null
