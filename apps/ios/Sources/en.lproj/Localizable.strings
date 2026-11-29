@@ -3,7 +3,7 @@
 "devices" = "Devices";
 "settings" = "Settings";
 "no_connected_devices" = "No connected devices";
-"connect_help" = "Open the app while Tailscale is connected. A permitted device will find this phone.";
+"connect_help" = "Open the app while Tailscale is connected. A computer with the app will find this phone. If none appears, turn on Local Network for this app in iOS Settings.";
 "send_from_phone" = "Send from this phone";
 "send_to_devices" = "Send";
 "recent_history" = "Recent history";
@@ -67,7 +67,7 @@
 "history_updating" = "Updating history list";
 "history_receiving" = "Receiving content";
 "history_updated" = "History list updated";
-"history_denied" = "History access denied";
+"history_denied" = "Not sharing history with this phone. Check that computer's sending settings for this phone.";
 "history_failed" = "Could not retrieve history";
 "history_paused" = "History reception paused";
 "history_unavailable" = "History source unavailable";

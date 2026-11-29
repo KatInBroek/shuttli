@@ -3,7 +3,7 @@
 "devices" = "Geräte";
 "settings" = "Einstellungen";
 "no_connected_devices" = "Keine verbundenen Geräte";
-"connect_help" = "Öffne die App bei verbundenem Tailscale. Ein erlaubtes Gerät findet dieses Telefon.";
+"connect_help" = "Öffne die App bei verbundenem Tailscale. Ein Computer mit der App findet dieses Telefon. Erscheint keiner, aktiviere „Lokales Netzwerk“ für diese App in den iOS-Einstellungen.";
 "send_from_phone" = "Von diesem Telefon senden";
 "send_to_devices" = "Senden";
 "recent_history" = "Letzter Verlauf";
@@ -67,7 +67,7 @@
 "history_updating" = "Verlaufsliste wird aktualisiert";
 "history_receiving" = "Inhalt wird empfangen";
 "history_updated" = "Verlaufsliste aktualisiert";
-"history_denied" = "Zugriff auf Verlauf verweigert";
+"history_denied" = "Teilt keinen Verlauf mit diesem Telefon. Prüfe auf diesem Computer die Sendeeinstellungen für dieses Telefon.";
 "history_failed" = "Verlauf konnte nicht abgerufen werden";
 "history_paused" = "Verlaufsempfang pausiert";
 "history_unavailable" = "Verlaufsquelle nicht verfügbar";

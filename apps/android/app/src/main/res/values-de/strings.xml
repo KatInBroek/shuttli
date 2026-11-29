@@ -68,7 +68,7 @@
     <string name="history_updating">Verlaufsliste wird aktualisiert</string>
     <string name="history_receiving">Inhalt wird empfangen</string>
     <string name="history_updated">Verlaufsliste aktualisiert</string>
-    <string name="history_denied">Zugriff auf Verlauf verweigert</string>
+    <string name="history_denied">Teilt keinen Verlauf mit diesem Telefon. Prüfe auf diesem Computer die Sendeeinstellungen für dieses Telefon.</string>
     <string name="history_failed">Verlauf konnte nicht abgerufen werden</string>
     <string name="history_paused">Verlaufsempfang pausiert</string>
     <string name="history_unavailable">Verlaufsquelle nicht verfügbar</string>

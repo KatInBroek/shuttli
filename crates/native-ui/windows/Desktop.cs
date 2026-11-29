@@ -340,6 +340,7 @@ partial class Native {
             foreach(var peer in peers) {
                 var value=peer;var policy=Policy(Native.Text(peer,"id"));string id=Native.Text(peer,"id");
                 string hint=id.Substring(0,Math.Min(12,id.Length))+" · "+T(Flag(peer,"online")?"devices.online":"devices.offline");
+                if(Flag(peer,"online") && Get(peer,"sends_here") is bool && !Flag(peer,"sends_here")) hint+="\n"+T("devices.not_sending_here","name",Native.Text(peer,"name"));
                 var directions=new C.StackPanel {VerticalAlignment=W.VerticalAlignment.Center};directions.Children.Add(Label("↑ "+T(Flag(policy,"send")?"common.on":"common.off"),Flag(policy,"send")?"Green":"Muted",12));directions.Children.Add(Label("↓ "+T(Flag(policy,"receive")?"common.on":"common.off"),Flag(policy,"receive")?"Green":"Muted",12));
                 var row=new C.StackPanel();Row(row,Native.Text(peer,"name"),hint,directions);var button=Button(Native.Text(peer,"name"),delegate {selectedPeer=value;Navigate("device");});button.Content=row;button.HorizontalAlignment=W.HorizontalAlignment.Stretch;button.HorizontalContentAlignment=W.HorizontalAlignment.Stretch;button.Padding=new W.Thickness(0);button.BorderThickness=new W.Thickness(0);button.SetResourceReference(C.Control.BackgroundProperty,"Card");
                 if(group.Children.Count>0) {var separator=new C.Border {Height=1};separator.SetResourceReference(C.Border.BackgroundProperty,"Border");group.Children.Add(separator);}group.Children.Add(button);
@@ -350,6 +351,7 @@ partial class Native {
             if(selectedPeer==null) {Navigate("devices");return;}
             string id=Native.Text(selectedPeer,"id");selectedPeer=peers.FirstOrDefault(p=>Native.Text(p,"id")==id)??selectedPeer;var policy=Policy(id);
             body.Children.Add(Label(Native.Text(selectedPeer,"name"),"Text",21,true));body.Children.Add(new C.Border {Margin=new W.Thickness(0,5,0,12),Child=Label(Native.Text(selectedPeer,"address")+" · "+T(Flag(selectedPeer,"online")?"devices.online":"devices.offline"),"Muted",12)});
+            if(Flag(selectedPeer,"online") && Get(selectedPeer,"sends_here") is bool && !Flag(selectedPeer,"sends_here")) body.Children.Add(Label(T("devices.not_sending_here","name",Native.Text(selectedPeer,"name")),"Muted",12));
             var fingerprint=new C.TextBox {Text=id,IsReadOnly=true,TextWrapping=W.TextWrapping.Wrap,BorderThickness=new W.Thickness(0),Background=M.Brushes.Transparent,Foreground=Brush("Text"),Margin=new W.Thickness(15)};
             var identity=Group(T("status.fingerprint"));identity.Children.Add(fingerprint);
             var directions=Group(T("ui.directions"));Setting(directions,"send",T("ui.send_hint"),policy,id);Setting(directions,"receive",T("ui.receive_hint"),policy,id);

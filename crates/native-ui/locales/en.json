@@ -163,5 +163,6 @@
   "appearance.label": "Appearance",
   "appearance.system": "System",
   "appearance.light": "Light",
-  "appearance.dark": "Dark"
+  "appearance.dark": "Dark",
+  "devices.not_sending_here": "{name} is not sending to this device. On {name}, turn on sending to this device."
 }

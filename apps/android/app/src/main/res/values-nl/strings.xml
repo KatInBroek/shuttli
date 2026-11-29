@@ -68,7 +68,7 @@
     <string name="history_updating">Geschiedenislijst bijwerken</string>
     <string name="history_receiving">Inhoud ontvangen</string>
     <string name="history_updated">Geschiedenislijst bijgewerkt</string>
-    <string name="history_denied">Toegang tot geschiedenis geweigerd</string>
+    <string name="history_denied">Deelt geen geschiedenis met deze telefoon. Controleer op die computer de verzendinstellingen voor deze telefoon.</string>
     <string name="history_failed">Geschiedenis ophalen mislukt</string>
     <string name="history_paused">Ontvangst van geschiedenis gepauzeerd</string>
     <string name="history_unavailable">Geschiedenisbron niet beschikbaar</string>

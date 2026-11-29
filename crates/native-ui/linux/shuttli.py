@@ -409,6 +409,8 @@ class Window(Gtk.ApplicationWindow):
                 subtitle = peer['id'][:12] + ' · ' + directions
                 if not peer.get('capabilities', {}).get('accept_live_offer', True):
                     subtitle += '\n' + self.t('devices.history_pull')
+                if peer['online'] and peer.get('sends_here') is False:
+                    subtitle += '\n' + self.t('devices.not_sending_here', name=peer['name'])
                 self.row(box, title, subtitle, Gtk.Image.new_from_icon_name('go-next-symbolic'))
                 button.connect('clicked', lambda _, peer=peer: self.open_device(peer))
                 group.append(button)
@@ -428,6 +430,8 @@ class Window(Gtk.ApplicationWindow):
             policy = dict(DEFAULT_POLICY, **self.settings['peers'].get(peer['id'], {}))
             self.label(self.content, peer['name'], 'hero-title')
             self.label(self.content, peer['address'] + ' · ' + self.t('devices.online' if peer['online'] else 'devices.offline'), 'muted')
+            if peer['online'] and peer.get('sends_here') is False:
+                self.label(self.content, self.t('devices.not_sending_here', name=peer['name']), 'muted')
             self.row(self.group(), self.t('status.fingerprint'), peer['id'])
             group = self.group(self.t('ui.directions'))
             self.toggle(group, 'send', self.t('ui.send_hint'), policy=policy, peer=peer)

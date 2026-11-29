@@ -3,7 +3,7 @@
 "devices" = "Apparaten";
 "settings" = "Instellingen";
 "no_connected_devices" = "Geen verbonden apparaten";
-"connect_help" = "Open de app terwijl Tailscale verbonden is. Een toegestaan apparaat vindt deze telefoon.";
+"connect_help" = "Open de app terwijl Tailscale verbonden is. Een computer met de app vindt deze telefoon. Verschijnt er niets, zet dan Lokaal netwerk aan voor deze app in de iOS-instellingen.";
 "send_from_phone" = "Vanaf deze telefoon verzenden";
 "send_to_devices" = "Verzenden";
 "recent_history" = "Recente geschiedenis";
@@ -67,7 +67,7 @@
 "history_updating" = "Geschiedenislijst bijwerken";
 "history_receiving" = "Inhoud ontvangen";
 "history_updated" = "Geschiedenislijst bijgewerkt";
-"history_denied" = "Toegang tot geschiedenis geweigerd";
+"history_denied" = "Deelt geen geschiedenis met deze telefoon. Controleer op die computer de verzendinstellingen voor deze telefoon.";
 "history_failed" = "Geschiedenis ophalen mislukt";
 "history_paused" = "Ontvangst van geschiedenis gepauzeerd";
 "history_unavailable" = "Geschiedenisbron niet beschikbaar";

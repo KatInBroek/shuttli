@@ -68,7 +68,7 @@
     <string name="history_updating">Mise à jour de la liste</string>
     <string name="history_receiving">Réception du contenu</string>
     <string name="history_updated">Liste de l’historique à jour</string>
-    <string name="history_denied">Accès à l’historique refusé</string>
+    <string name="history_denied">Ne partage pas l’historique avec ce téléphone. Vérifiez sur cet ordinateur les réglages d’envoi pour ce téléphone.</string>
     <string name="history_failed">Impossible de récupérer l’historique</string>
     <string name="history_paused">Réception de l’historique suspendue</string>
     <string name="history_unavailable">Source de l’historique indisponible</string>

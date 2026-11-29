@@ -123,6 +123,7 @@ impl Store for MemoryStore {
                 address: "test".into(),
                 online: true,
                 capabilities: shuttli_model::mobile::Capabilities::legacy_desktop(),
+                sends_here: None,
             },
             PeerInfo {
                 id: "03".repeat(32),
@@ -130,6 +131,7 @@ impl Store for MemoryStore {
                 address: "test".into(),
                 online: true,
                 capabilities: shuttli_model::mobile::Capabilities::legacy_desktop(),
+                sends_here: None,
             },
         ])
     }
@@ -1022,6 +1024,7 @@ fn pull_only_peers_retain_history_without_creating_live_delivery_rows() {
             address: "fixture".into(),
             online: true,
             capabilities: shuttli_model::mobile::Capabilities::pull_only(),
+            sends_here: None,
         }));
     *h.clipboard.lock().unwrap() = value(1);
     block_on(h.app.tick());
@@ -1060,6 +1063,7 @@ fn explicit_send_to_only_pull_peers_updates_history_and_reports_no_live_transfer
                 address: "fixture".into(),
                 online: true,
                 capabilities: shuttli_model::mobile::Capabilities::pull_only(),
+                sends_here: None,
             }));
     }
     block_on(h.app.tick());
@@ -1094,6 +1098,7 @@ fn offline_copies_stay_in_local_history_without_sends_or_cancellation_notices() 
                 address: "test".into(),
                 online: false,
                 capabilities: shuttli_model::mobile::Capabilities::legacy_desktop(),
+                sends_here: None,
             }));
     }
     block_on(h.app.tick());
@@ -1113,6 +1118,7 @@ fn peer_at(id: &str, address: &str, online: bool) -> NetworkEvent {
         address: address.into(),
         online,
         capabilities: shuttli_model::mobile::Capabilities::legacy_desktop(),
+        sends_here: None,
     })
 }
 fn device_ids(h: &Harness) -> Vec<String> {

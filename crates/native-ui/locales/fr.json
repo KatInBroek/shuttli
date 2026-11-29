@@ -163,5 +163,6 @@
   "appearance.label": "Apparence",
   "appearance.system": "Système",
   "appearance.light": "Clair",
-  "appearance.dark": "Sombre"
+  "appearance.dark": "Sombre",
+  "devices.not_sending_here": "{name} n’envoie pas vers cet appareil. Sur {name}, activez l’envoi vers cet appareil."
 }
