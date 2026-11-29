@@ -228,6 +228,23 @@ impl PeerDirectory {
         Ok(())
     }
 
+    /// Lists an authenticated peer that only speaks the retired v1 protocol.
+    /// It stays offline and is not retried until it reconnects with a
+    /// current version, which replaces this entry.
+    pub fn observed_outdated(
+        &mut self,
+        id: DeviceId,
+        name: String,
+        endpoint: String,
+    ) -> Result<(), DirectoryError> {
+        if self.direct.get(&id).is_some_and(|p| p.online) {
+            return Ok(());
+        }
+        self.observed_direct(id, name, endpoint, Capabilities::legacy_desktop())?;
+        self.disconnected(id);
+        Ok(())
+    }
+
     pub(crate) fn reset_hints(&mut self, source: DeviceId) {
         self.hints.remove(&source);
     }
@@ -335,7 +352,11 @@ impl PeerDirectory {
             .collect();
         // Direct authentication survives hint expiry. Retry known endpoints
         // after backgrounding or a broken connection, without granting consent.
-        for peer in self.direct.values().filter(|p| !p.online) {
+        for peer in self
+            .direct
+            .values()
+            .filter(|p| !p.online && !p.capabilities.requires_update())
+        {
             candidates.insert(
                 peer.id,
                 Candidate {

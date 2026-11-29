@@ -74,8 +74,17 @@ partial class Native {
         HistoryGroup selectedHistory;
         string page="status",language="system",theme="system",signature="",autostartState="unknown";
         string autostartMessage="";
-        bool service,polling,quitting,dark,modal,closed,deferredRender,pollErrorNotice;
+        bool service,polling,repoll,quitting,dark,modal,closed,deferredRender,pollErrorNotice,choosing;
         int generation,historyPage;
+        long sequence=-1;
+        DateTime historyFetched=DateTime.MinValue;
+        // Bounded presentation caches keyed by immutable history content IDs.
+        readonly Dictionary<string,object> snippets=new Dictionary<string,object>();
+        readonly Dictionary<string,C.Border> snippetSlots=new Dictionary<string,C.Border>();
+        readonly HashSet<string> snippetLoading=new HashSet<string>();
+        string detailKey;
+        Dictionary<string,object> detailAnswer;
+        readonly D.DispatcherTimer noticeTimer=new D.DispatcherTimer {Interval=TimeSpan.FromSeconds(4)};
         double textScale=1;
         string reviewOutput;
         double reviewScale=1;
@@ -135,12 +144,12 @@ partial class Native {
             if(heading!=null) body.Children.Add(new C.Border {Child=Label(heading,"Text",14, true),Padding=new W.Thickness(3,14,0,9)});
             var content=new C.StackPanel();body.Children.Add(Card(content));return content;
         }
-        C.Grid Row(C.StackPanel group,string heading,string hint=null,W.UIElement control=null) {
+        C.Grid Row(C.StackPanel group,string heading,string hint=null,W.UIElement control=null,string hintColor="Muted") {
             var row=new C.Grid {Margin=new W.Thickness(15,12,15,12),MinHeight=37};
             row.ColumnDefinitions.Add(new C.ColumnDefinition {Width=new W.GridLength(1,W.GridUnitType.Star)});
             row.ColumnDefinitions.Add(new C.ColumnDefinition {Width=W.GridLength.Auto});
             var labels=new C.StackPanel {VerticalAlignment=W.VerticalAlignment.Center,Margin=new W.Thickness(0,0,control==null?0:18,0)};
-            labels.Children.Add(Label(heading));if(!String.IsNullOrEmpty(hint)) labels.Children.Add(new C.Border {Child=Label(hint,"Muted",12),Margin=new W.Thickness(0,5,0,0)});
+            labels.Children.Add(Label(heading));if(!String.IsNullOrEmpty(hint)) labels.Children.Add(new C.Border {Child=Label(hint,hintColor,12),Margin=new W.Thickness(0,5,0,0)});
             row.Children.Add(labels);if(control!=null) {C.Grid.SetColumn(control,1);row.Children.Add(control);}
             if(group.Children.Count>0) {var separator=new C.Border {Height=1};separator.SetResourceReference(C.Border.BackgroundProperty,"Border");group.Children.Add(separator);}
             group.Children.Add(row);return row;
@@ -206,7 +215,7 @@ partial class Native {
             var headerFrame=new C.Border {BorderThickness=new W.Thickness(0,0,0,1),Child=header};headerFrame.SetResourceReference(C.Border.BorderBrushProperty,"Border");C.DockPanel.SetDock(headerFrame,C.Dock.Top);main.Children.Add(headerFrame);
             back=Button("‹",delegate {Navigate(page=="device"?"devices":"history");},false,true);back.FontSize=22;back.HorizontalAlignment=W.HorizontalAlignment.Center;header.Children.Add(back);
             title.FontSize=15*textScale;title.FontWeight=W.FontWeights.SemiBold;title.HorizontalAlignment=W.HorizontalAlignment.Center;title.VerticalAlignment=W.VerticalAlignment.Center;title.SetResourceReference(C.TextBlock.ForegroundProperty,"Text");C.Grid.SetColumn(title,1);header.Children.Add(title);
-            refresh=Button("↻",delegate {Poll(true);},false,true);refresh.ToolTip=T("action.refresh_discovery");A.AutomationProperties.SetName(refresh,T("history.refresh"));refresh.HorizontalAlignment=W.HorizontalAlignment.Center;C.Grid.SetColumn(refresh,2);header.Children.Add(refresh);
+            refresh=Button("↻",delegate {if(service) Operate(new {command="refresh"});else Poll(true);},false,true);refresh.ToolTip=T("action.refresh_discovery");A.AutomationProperties.SetName(refresh,T("history.refresh"));refresh.HorizontalAlignment=W.HorizontalAlignment.Center;C.Grid.SetColumn(refresh,2);header.Children.Add(refresh);
             message.TextWrapping=W.TextWrapping.Wrap;message.FontSize=12*textScale;messageBox.Child=message;messageBox.Padding=new W.Thickness(16,9,16,9);messageBox.Visibility=W.Visibility.Collapsed;messageBox.SetResourceReference(C.Border.BackgroundProperty,"Info");message.SetResourceReference(C.TextBlock.ForegroundProperty,"Text");C.DockPanel.SetDock(messageBox,C.Dock.Top);main.Children.Add(messageBox);
             body.Margin=new W.Thickness(27,22,27,24);scroll.Content=body;scroll.VerticalScrollBarVisibility=C.ScrollBarVisibility.Auto;scroll.HorizontalScrollBarVisibility=C.ScrollBarVisibility.Disabled;main.Children.Add(scroll);Content=root;
         }
@@ -224,6 +233,7 @@ partial class Native {
             Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs e) {if(!quitting) {e.Cancel=true;Hide();body.Children.Clear();generation++;}};
             Loaded+=delegate {Poll(true);if(fixture==null) EnsureAgent();};
             timer.Tick+=delegate {Poll(false);};timer.Start();
+            noticeTimer.Tick+=delegate {noticeTimer.Stop();messageBox.Visibility=W.Visibility.Collapsed;};
             tray.Visible=true;tray.Text=Product.Length>60?Product.Substring(0,60):Product;tray.DoubleClick+=delegate {Post(new Action(Reveal));};
             Microsoft.Win32.SystemEvents.UserPreferenceChanged+=SystemThemeChanged;
             Closed+=delegate {Microsoft.Win32.SystemEvents.UserPreferenceChanged-=SystemThemeChanged;};
@@ -252,38 +262,61 @@ partial class Native {
         }
         static void Check(Dictionary<string,object> answer) {if(Native.Text(answer,"type")=="error") throw new IOException(Native.Text(answer,"message"));}
         public void Post(Action action) {Dispatcher.BeginInvoke(action);}
-        void Notice(string text,bool error=false) {pollErrorNotice=false;message.Text=text;messageBox.Visibility=String.IsNullOrEmpty(text)?W.Visibility.Collapsed:W.Visibility.Visible;messageBox.SetResourceReference(C.Border.BackgroundProperty,error?"RedBg":"Info");}
+        void Notice(string text,bool error=false,bool transient=false) {pollErrorNotice=false;noticeTimer.Stop();if(transient && !String.IsNullOrEmpty(text)) noticeTimer.Start();message.Text=text;messageBox.Visibility=String.IsNullOrEmpty(text)?W.Visibility.Collapsed:W.Visibility.Visible;messageBox.SetResourceReference(C.Border.BackgroundProperty,error?"RedBg":"Info");}
         void Navigate(string target) {page=target;historyPage=target=="history"?historyPage:0;scroll.ScrollToTop();Notice("");Render();Poll(true);}
         void Poll(bool force) {
-            if(polling || closed) return;polling=true;
+            if(closed) return;
+            if(polling) {repoll|=force;return;}
+            polling=true;
+            long known=sequence;bool stale=force || (DateTime.UtcNow-historyFetched).TotalSeconds>=30;
             Task.Run(async delegate {
                 await gate.WaitAsync();
                 try {
                     var s=Request(new {command="status"});Check(s);var p=Request(new {command="devices"});Check(p);
-                    var rows=new List<Dictionary<string,object>>();
-                    for(int offset=0;offset<10000;offset+=100) {var h=Request(new {command="history",offset=offset,limit=100});Check(h);var portion=Items(Get(h,"entries"));rows.AddRange(portion);if(portion.Count<100) break;}
+                    // The agent advances its sequence for every history mutation; an
+                    // unchanged sequence lets the 2-second poll skip the full history read.
+                    long latest=Number(Dict(s["status"]),"sequence");
+                    List<Dictionary<string,object>> rows=null;
+                    if(stale || latest!=known) {
+                        rows=new List<Dictionary<string,object>>();
+                        for(int offset=0;offset<10000;offset+=100) {var h=Request(new {command="history",offset=offset,limit=100});Check(h);var portion=Items(Get(h,"entries"));rows.AddRange(portion);if(portion.Count<100) break;}
+                    }
                     Post(new Action(delegate {
                         if(closed) return;
-                        current=Dict(s["status"]);settings=Dict(current["settings"]);peers=Items(Get(p,"devices"));history=rows;groups=GroupHistory(history);service=true;
+                        current=Dict(s["status"]);settings=Dict(current["settings"]);peers=SortPeers(Items(Get(p,"devices")));
+                        if(rows!=null) {history=rows;groups=GroupHistory(history);sequence=latest;historyFetched=DateTime.UtcNow;PruneSnippets();}
+                        service=true;
                         if(pollErrorNotice) Notice("");
-                        string next=Encode(new object[]{current,p,rows});bool changed=signature!=next;signature=next;
-                        UpdateSummary();UpdateTray();
+                        string next=Encode(new object[]{current,peers,history});bool changed=signature!=next;signature=next;
+                        RefreshChrome();
                         if(IsVisible && !modal && (force || changed || deferredRender)) {
-                            bool editing=page=="settings" && System.Windows.Input.Keyboard.FocusedElement is C.TextBox;
+                            bool editing=(page=="settings" && System.Windows.Input.Keyboard.FocusedElement is C.TextBox) || choosing;
                             if(editing && !force) {foreach(var toggle in toggles) toggle.Value.IsChecked=Flag(settings,toggle.Key);deferredRender=true;}
                             else {deferredRender=false;Render();}
                         }
                     }));
-                } catch(Exception e) {Post(new Action(delegate {bool changed=service;service=false;signature="";UpdateSummary();UpdateTray();if(IsVisible && (force || changed || body.Children.Count==0)) Render();Notice(T("common.error","detail",e.Message),true);pollErrorNotice=true;}));}
-                finally {gate.Release();Post(new Action(delegate {polling=false;}));}
+                } catch(Exception e) {Post(new Action(delegate {bool changed=service;service=false;signature="";sequence=-1;RefreshChrome();if(IsVisible && (force || changed || body.Children.Count==0)) Render();Notice(T("common.error","detail",e.Message),true);pollErrorNotice=true;}));}
+                finally {gate.Release();Post(new Action(delegate {polling=false;if(repoll) {repoll=false;Poll(true);}}));}
             });
+        }
+        // Rebuilding the sidebar summary invalidates layout for the whole window and
+        // replacing the tray icon/menu is not free either, so both follow the
+        // values they display instead of every 2-second poll.
+        string chrome;
+        void RefreshChrome() {
+            string key=service && current!=null?Encode(new object[]{settings,Get(current,"devices"),Flag(current,"clipboard_available"),peers.Select(p=>Native.Text(p,"id")+(Flag(p,"online")?"+":"-")).ToArray()}):"unavailable";
+            if(key==chrome) return;
+            chrome=key;UpdateSummary();UpdateTray();
+        }
+        static List<Dictionary<string,object>> SortPeers(List<Dictionary<string,object>> rows) {
+            return rows.OrderByDescending(p=>Flag(p,"online")).ThenBy(p=>Native.Text(p,"name"),StringComparer.CurrentCultureIgnoreCase).ToList();
         }
         void Operate(object action,Action<Dictionary<string,object>> completed=null) {
             foreach(var toggle in toggles.Values) toggle.IsEnabled=false;
             Notice(T("common.working"));
             Task.Run(async delegate {
                 await gate.WaitAsync();
-                try {var answer=Request(action);Check(answer);Post(new Action(delegate {Notice(Native.Text(answer,"message"));if(completed!=null) completed(answer);Poll(true);}));}
+                try {var answer=Request(action);Check(answer);Post(new Action(delegate {Notice(Native.Text(answer,"message"),false,true);if(completed!=null) completed(answer);Poll(true);}));}
                 catch(Exception e) {Post(new Action(delegate {Notice(T("common.error","detail",e.Message),true);Render();Poll(true);}));}
                 finally {gate.Release();}
             });
@@ -292,19 +325,25 @@ partial class Native {
             // Fetch a fresh compare-and-replace snapshot on the serialized API worker.
             Task.Run(async delegate {
                 await gate.WaitAsync();
-                try {var answer=Request(new {command="settings"});Check(answer);var expected=Dict(answer["settings"]);var desired=Obj(Encode(expected));foreach(var pair in values) desired[pair.Key]=pair.Value;answer=Request(new {command="configure",expected=expected,settings=desired});Check(answer);Post(new Action(delegate {foreach(string key in values.Keys) edits.Remove(key);Notice(Native.Text(answer,"message"));Poll(true);}));}
+                try {var answer=Request(new {command="settings"});Check(answer);var expected=Dict(answer["settings"]);var desired=Obj(Encode(expected));foreach(var pair in values) desired[pair.Key]=pair.Value;answer=Request(new {command="configure",expected=expected,settings=desired});Check(answer);Post(new Action(delegate {foreach(string key in values.Keys) edits.Remove(key);Notice(Native.Text(answer,"message"),false,true);Poll(true);}));}
                 catch(Exception e) {Post(new Action(delegate {Notice(T("common.error","detail",e.Message),true);Render();Poll(true);}));}
                 finally {gate.Release();}
             });
         }
+        // Who one direction reaches right now: enabled globally and for the device, and the device is online.
+        string Reach(string key,out bool active) {
+            int count=peers.Count(p=>Flag(p,"online")&&!NeedsUpdate(p)&&Flag(Policy(Native.Text(p,"id")),key));bool enabled=Flag(settings,key);active=enabled&&count>0;
+            if(!enabled) return (key=="send"?"↑ ":"↓ ")+T(key=="send"?"ui.sending_off":"ui.receiving_off");
+            return (key=="send"?"↑ ":"↓ ")+T(key=="send"?"ui.sending_to":"ui.receiving_from","devices",T(count==1?"notice.devices.one":"notice.devices.other","count",count));
+        }
         void UpdateSummary() {
             summary.Children.Clear();
             if(!service) {summary.Children.Add(Label(T("common.unavailable"),"Muted",12));return;}
-            foreach(string key in new[]{"send","receive"}) summary.Children.Add(new C.Border {Margin=new W.Thickness(0,0,0,5),Child=Label((Flag(settings,key)?"● ":"Ⅱ ")+T("setting."+key)+" · "+T(Flag(settings,key)?"common.on":"common.off"),Flag(settings,key)?"Green":"Muted",12.5)});
+            foreach(string key in new[]{"send","receive"}) {bool active;string text=Reach(key,out active);summary.Children.Add(new C.Border {Margin=new W.Thickness(0,0,0,5),Child=Label(text,active?"Green":"Muted",12.5)});}
             summary.Children.Add(Label(T(Flag(settings,"automatic")?"ui.automatic":"ui.manual"),"Muted",11.5));
         }
         void Render() {
-            generation++;toggles.Clear();body.Children.Clear();back.Visibility=(page=="device" || page=="detail")?W.Visibility.Visible:W.Visibility.Hidden;
+            generation++;toggles.Clear();body.Children.Clear();snippetSlots.Clear();choosing=false;back.Visibility=(page=="device" || page=="detail")?W.Visibility.Visible:W.Visibility.Hidden;
             string primary=page=="device"?"devices":page=="detail"?"history":page;
             title.Text=T(page=="device"?"ui.device_detail":page=="detail"?"ui.history_detail":"nav."+page);
             foreach(var nav in navigation) {nav.Value.SetResourceReference(C.Control.BackgroundProperty,nav.Key==primary?"Selected":"Sidebar");var line=(C.StackPanel)nav.Value.Content;((C.TextBlock)line.Children[1]).Text=T("nav."+nav.Key);A.AutomationProperties.SetName(nav.Value,T("nav."+nav.Key));}
@@ -314,48 +353,58 @@ partial class Native {
             scroll.ScrollToVerticalOffset(offset);
         }
         void StatusPage() {
-            bool send=Flag(settings,"send"),receive=Flag(settings,"receive");string state=send?(receive?"tray.both":"tray.send_only"):(receive?"tray.receive_only":"tray.paused");
+            bool send=Flag(settings,"send"),receive=Flag(settings,"receive");
             var hero=new C.Grid {Margin=new W.Thickness(0,0,0,10)};hero.ColumnDefinitions.Add(new C.ColumnDefinition {Width=new W.GridLength(65)});hero.ColumnDefinitions.Add(new C.ColumnDefinition());
             var symbol=new C.Border {Width=52,Height=52,CornerRadius=new W.CornerRadius(16),Child=new C.TextBlock {Text=send||receive?"↕":"Ⅱ",FontSize=29,HorizontalAlignment=W.HorizontalAlignment.Center,VerticalAlignment=W.VerticalAlignment.Center}};symbol.SetResourceReference(C.Border.BackgroundProperty,"GreenBg");symbol.SetResourceReference(C.TextBlock.ForegroundProperty,"Green");hero.Children.Add(symbol);
-            var headings=new C.StackPanel {VerticalAlignment=W.VerticalAlignment.Center};headings.Children.Add(Label(T(state),"Text",21,true));headings.Children.Add(new C.Border {Margin=new W.Thickness(0,4,0,0),Child=Label(T(Flag(settings,"automatic")?"ui.automatic":"ui.manual"),"Muted",12)});C.Grid.SetColumn(headings,1);hero.Children.Add(headings);body.Children.Add(hero);
+            // The switches below say what is enabled; the header says who is reached right now.
+            var headings=new C.StackPanel {VerticalAlignment=W.VerticalAlignment.Center};int online=peers.Count(p=>Flag(p,"online")&&!NeedsUpdate(p));headings.Children.Add(Label(T("ui.online_count","online",online,"total",peers.Count),"Text",21,true));
+            C.Grid.SetColumn(headings,1);hero.Children.Add(headings);body.Children.Add(hero);
+            var active=Group(T("ui.syncing_now"));var reachable=peers.Where(p=>Flag(p,"online")&&!NeedsUpdate(p)).ToList();
+            if(reachable.Count==0) Row(active,T("ui.none_online"),T("devices.help"));
+            foreach(var peer in reachable) {
+                var policy=Policy(Native.Text(peer,"id"));var chips=new C.WrapPanel {VerticalAlignment=W.VerticalAlignment.Center};
+                foreach(string key in new[]{"send","receive"}) if(Flag(settings,key)&&Flag(policy,key)) {var chip=Badge((key=="send"?"↑ ":"↓ ")+T(key=="send"?"ui.device_sending":"ui.device_receiving"),"applied");chip.Padding=new W.Thickness(10,4,10,4);chips.Children.Add(chip);}
+                if(chips.Children.Count==0) chips.Children.Add(Label(T("ui.device_paused"),"Muted",12));
+                PeerLink(active,peer,null,chips,"Muted");
+            }
             if(!Flag(current,"clipboard_available")) Row(Group(),T("status.clipboard","available",T("common.no")),Native.Text(current,"last_error"));
-            var counts=Dict(Get(current,"devices"));var metrics=Group(T("nav.devices"));var grid=new C.Grid {Margin=new W.Thickness(15,12,15,12)};
-            string[] keys={"discovered","send","receive"};string[] labels={"status.discovered","status.allowed_send","status.allowed_receive"};
-            for(int i=0;i<3;i++) {grid.ColumnDefinitions.Add(new C.ColumnDefinition());var stack=new C.StackPanel {Margin=new W.Thickness(i==0?0:10,0,0,0)};stack.Children.Add(Label(T(labels[i]),"Muted",11));stack.Children.Add(Label(Number(counts,keys[i]).ToString(),"Text",22,true));C.Grid.SetColumn(stack,i);grid.Children.Add(stack);}metrics.Children.Add(grid);
-            body.Children.Add(new C.Border {Margin=new W.Thickness(3,4,0,0),Child=Label(T("status.permissions_hint"),"Muted",11)});
-            var directions=Group(T("ui.directions"));Setting(directions,"send",T("ui.send_hint"));Setting(directions,"receive",T("ui.receive_hint"));
-            var mode=Group(T("ui.sync_mode"));Setting(mode,"automatic",T("ui.automatic_hint"));var now=Button(T("action.send"),delegate {Operate(new {command="send"});},true);now.IsEnabled=Flag(current,"clipboard_available") && Number(counts,"send")>0;now.ToolTip=now.IsEnabled?T("ui.manual_hint"):T("devices.help");Row(mode,T("tray.send"),T("ui.manual_hint"),now);
+            var counts=Dict(Get(current,"devices"));
+            var sync=Group(T("ui.sync"));Setting(sync,"send",T("ui.send_hint"));Setting(sync,"receive",T("ui.receive_hint"));Setting(sync,"automatic",T("ui.automatic_hint"));
+            var now=Button(T("action.send"),delegate {Operate(new {command="send"});},true);now.IsEnabled=Flag(current,"clipboard_available") && Number(counts,"send")>0;now.ToolTip=now.IsEnabled?T("ui.manual_hint"):T("devices.help");Row(sync,T("tray.send"),T("ui.manual_hint"),now);
             var recent=Group(T("ui.recent_activity"));if(groups.Count==0) Row(recent,T("history.empty"));foreach(var item in groups.Take(3)) HistoryRow(recent,item);
-            body.Children.Add(Button(T("nav.history"),delegate {Navigate("history");},false,true));
+            if(groups.Count>3) body.Children.Add(Button(T("nav.history"),delegate {Navigate("history");},false,true));
             var details=new C.Expander {Foreground=Brush("Text"),Header=T("status.details"),Margin=new W.Thickness(0,14,0,0)};var diagnostics=new C.StackPanel {Margin=new W.Thickness(4,12,4,8)};diagnostics.Children.Add(Label(T("status.fingerprint"),"Muted",12));
             diagnostics.Children.Add(new C.TextBox {Text=Native.Text(current,"device"),IsReadOnly=true,TextWrapping=W.TextWrapping.Wrap,BorderThickness=new W.Thickness(0),Background=M.Brushes.Transparent,Foreground=Brush("Text"),Margin=new W.Thickness(0,4,0,10)});
             diagnostics.Children.Add(Label(Native.Text(current,"clipboard"),"Muted",12));diagnostics.Children.Add(Label(T("status.clipboard","available",T(Flag(current,"clipboard_available")?"common.yes":"common.no")),"Muted",12));if(Get(current,"last_error")!=null) diagnostics.Children.Add(Label(Native.Text(current,"last_error"),"Red",12));details.Content=diagnostics;body.Children.Add(details);
             body.Children.Add(new C.Border {Margin=new W.Thickness(0,14,0,0),Child=Label(T("status.close_hint"),"Muted",11)});
         }
         Dictionary<string,object> Policy(string id) {var all=Dict(Get(settings,"peers"));object policy;if(all.TryGetValue(id,out policy)) return Obj(Encode(policy));return Obj("{\"send\":false,\"receive\":true,\"text\":true,\"png\":true,\"max_bytes\":8388608,\"quiet\":false,\"history\":null}");}
+        // The peer greeted us with the retired v1 protocol (set by the agent).
+        static bool NeedsUpdate(Dictionary<string,object> peer) {return Flag(peer,"needs_update");}
+        void PeerLink(C.StackPanel group,Dictionary<string,object> peer,string hint,W.UIElement control,string hintColor) {
+            var row=new C.StackPanel();Row(row,Native.Text(peer,"name"),hint,control,hintColor);var button=Button(Native.Text(peer,"name"),delegate {selectedPeer=peer;Navigate("device");});button.Content=row;button.HorizontalAlignment=W.HorizontalAlignment.Stretch;button.HorizontalContentAlignment=W.HorizontalAlignment.Stretch;button.Padding=new W.Thickness(0);button.BorderThickness=new W.Thickness(0);button.SetResourceReference(C.Control.BackgroundProperty,"Card");
+            if(group.Children.Count>0) {var separator=new C.Border {Height=1};separator.SetResourceReference(C.Border.BackgroundProperty,"Border");group.Children.Add(separator);}group.Children.Add(button);
+        }
         void DevicesPage() {
-            var banner=new C.Border {CornerRadius=new W.CornerRadius(12),Padding=new W.Thickness(16),Margin=new W.Thickness(0,0,0,14),Child=Label(T("ui.devices_hint"),"Text",13)};banner.SetResourceReference(C.Border.BackgroundProperty,"Info");body.Children.Add(banner);
-            body.Children.Add(Button(T("action.refresh_discovery"),delegate {Operate(new {command="refresh"});},false,true));var group=Group(T("ui.tailnet"));
+            body.Children.Add(Label(T("ui.devices_hint"),"Muted",12));var group=Group(T("ui.tailnet"));
             if(peers.Count==0) Row(group,T("devices.empty"),T("devices.help"));
             foreach(var peer in peers) {
-                var value=peer;var policy=Policy(Native.Text(peer,"id"));string id=Native.Text(peer,"id");
-                string hint=id.Substring(0,Math.Min(12,id.Length))+" · "+T(Flag(peer,"online")?"devices.online":"devices.offline");
+                var policy=Policy(Native.Text(peer,"id"));string id=Native.Text(peer,"id");
+                bool outdated=NeedsUpdate(peer);
+                string hint=(Flag(peer,"online")&&!outdated?"● ":"○ ")+T(outdated?"devices.needs_update":Flag(peer,"online")?"devices.online":"devices.offline")+" · "+id.Substring(0,Math.Min(12,id.Length));
                 if(Flag(peer,"online") && Get(peer,"sends_here") is bool && !Flag(peer,"sends_here")) hint+="\n"+T("devices.not_sending_here","name",Native.Text(peer,"name"));
                 var directions=new C.StackPanel {VerticalAlignment=W.VerticalAlignment.Center};directions.Children.Add(Label("↑ "+T(Flag(policy,"send")?"common.on":"common.off"),Flag(policy,"send")?"Green":"Muted",12));directions.Children.Add(Label("↓ "+T(Flag(policy,"receive")?"common.on":"common.off"),Flag(policy,"receive")?"Green":"Muted",12));
-                var row=new C.StackPanel();Row(row,Native.Text(peer,"name"),hint,directions);var button=Button(Native.Text(peer,"name"),delegate {selectedPeer=value;Navigate("device");});button.Content=row;button.HorizontalAlignment=W.HorizontalAlignment.Stretch;button.HorizontalContentAlignment=W.HorizontalAlignment.Stretch;button.Padding=new W.Thickness(0);button.BorderThickness=new W.Thickness(0);button.SetResourceReference(C.Control.BackgroundProperty,"Card");
-                if(group.Children.Count>0) {var separator=new C.Border {Height=1};separator.SetResourceReference(C.Border.BackgroundProperty,"Border");group.Children.Add(separator);}group.Children.Add(button);
+                PeerLink(group,peer,hint,directions,outdated?"Amber":Flag(peer,"online")?"Green":"Muted");
             }
-            body.Children.Add(new C.Border {Margin=new W.Thickness(3,12,0,0),Child=Label(T("devices.help"),"Muted",12)});
         }
         void DevicePage() {
             if(selectedPeer==null) {Navigate("devices");return;}
             string id=Native.Text(selectedPeer,"id");selectedPeer=peers.FirstOrDefault(p=>Native.Text(p,"id")==id)??selectedPeer;var policy=Policy(id);
-            body.Children.Add(Label(Native.Text(selectedPeer,"name"),"Text",21,true));body.Children.Add(new C.Border {Margin=new W.Thickness(0,5,0,12),Child=Label(Native.Text(selectedPeer,"address")+" · "+T(Flag(selectedPeer,"online")?"devices.online":"devices.offline"),"Muted",12)});
+            body.Children.Add(Label(Native.Text(selectedPeer,"name"),"Text",21,true));body.Children.Add(new C.Border {Margin=new W.Thickness(0,5,0,12),Child=Label(Native.Text(selectedPeer,"address")+" · "+T(NeedsUpdate(selectedPeer)?"devices.needs_update":Flag(selectedPeer,"online")?"devices.online":"devices.offline"),NeedsUpdate(selectedPeer)?"Amber":"Muted",12)});
             if(Flag(selectedPeer,"online") && Get(selectedPeer,"sends_here") is bool && !Flag(selectedPeer,"sends_here")) body.Children.Add(Label(T("devices.not_sending_here","name",Native.Text(selectedPeer,"name")),"Muted",12));
             var fingerprint=new C.TextBox {Text=id,IsReadOnly=true,TextWrapping=W.TextWrapping.Wrap,BorderThickness=new W.Thickness(0),Background=M.Brushes.Transparent,Foreground=Brush("Text"),Margin=new W.Thickness(15)};
             var identity=Group(T("status.fingerprint"));identity.Children.Add(fingerprint);
             var directions=Group(T("ui.directions"));Setting(directions,"send",T("ui.send_hint"),policy,id);Setting(directions,"receive",T("ui.receive_hint"),policy,id);
-            body.Children.Add(Label(T("status.permissions_hint"),"Muted",11));
             var types=Group(T("ui.content_types"));foreach(string key in new[]{"text","png","quiet"}) Setting(types,key,null,policy,id);
             string[] modes={"inherit","off","status","content"};var chooser=Combo(modes.Select(m=>T("history.mode."+m)).ToArray(),Array.IndexOf(modes,Get(policy,"history")==null?"inherit":Native.Text(policy,"history")),delegate(int index) {var next=Obj(Encode(policy));next["history"]=index==0?null:modes[index];Operate(new {command="peer",id=id,expected=policy,policy=next});});Row(Group(),T("devices.history"),null,chooser);
         }
@@ -377,17 +426,54 @@ partial class Native {
             return map.Values.OrderByDescending(g=>Number(g.Row,"time")).ThenByDescending(g=>Number(g.Row,"id")).ToList();
         }
         string PeerName(string id) {var peer=peers.FirstOrDefault(p=>Native.Text(p,"id")==id);return peer==null?id.Substring(0,Math.Min(12,id.Length)):Native.Text(peer,"name");}
-        string Time(Dictionary<string,object> row,bool date=false) {try {return DateTimeOffset.FromUnixTimeSeconds(Number(row,"time")).LocalDateTime.ToString(date?"g":"T",CultureInfo.CurrentCulture);}catch {return "—";}}
+        string Time(Dictionary<string,object> row,bool date=false) {try {var local=DateTimeOffset.FromUnixTimeSeconds(Number(row,"time")).LocalDateTime;return local.ToString(date || local.Date!=DateTime.Today?"g":"T",CultureInfo.CurrentCulture);}catch {return "—";}}
         C.Border Badge(string text,string state) {string color=state=="applied"?"Green":state=="failed"?"Red":state=="unknown" || state=="uncertain"?"Amber":"Accent";string bg=color=="Accent"?"Info":color+"Bg";var badge=new C.Border {CornerRadius=new W.CornerRadius(12),Padding=new W.Thickness(8,3,8,3),Margin=new W.Thickness(0,3,6,0),Child=Label(text,color,11.5)};badge.SetResourceReference(C.Border.BackgroundProperty,bg);return badge;}
         void HistoryRow(C.StackPanel group,HistoryGroup item) {
             var row=new C.StackPanel {Margin=new W.Thickness(15,12,15,12)};
-            var top=new C.DockPanel();var time=Label(Time(item.Row),"Muted",11.5);C.DockPanel.SetDock(time,C.Dock.Right);top.Children.Add(time);top.Children.Add(Label((Native.Text(item.Row,"direction")=="receive"?"↓":item.Local?"•":"↑")+"  "+T("format."+Native.Text(item.Row,"format")),"Text",14));row.Children.Add(top);
-            if(item.Local) row.Children.Add(new C.Border {Margin=new W.Thickness(0,5,0,0),Child=Label(T("ui.local_copy"),"Muted",12)});
-            if(item.Transfers.Count==0) row.Children.Add(Label(T("ui.not_sent"),"Muted",12));
+            var top=new C.DockPanel();var time=Label(Time(item.Row)+" · "+T("ui.content_size","bytes",Number(item.Row,"bytes")),"Muted",11.5);C.DockPanel.SetDock(time,C.Dock.Right);top.Children.Add(time);top.Children.Add(Label((Native.Text(item.Row,"direction")=="receive"?"↓":item.Local?"•":"↑")+"  "+T("format."+Native.Text(item.Row,"format")),"Text",14));row.Children.Add(top);
+            if(item.ContentId!=null) row.Children.Add(Snippet(item));
+            // A local copy that was not delivered says both facts on one line.
+            var origin=new List<string>();if(item.Local) origin.Add(T("ui.local_copy"));if(item.Transfers.Count==0) origin.Add(T("ui.not_sent"));if(origin.Count>0) row.Children.Add(new C.Border {Margin=new W.Thickness(0,5,0,0),Child=Label(String.Join(" · ",origin),"Muted",12)});
             var badges=new C.WrapPanel();foreach(var transfer in item.Transfers) {string state=Native.Text(transfer,"state");badges.Children.Add(Badge(PeerName(Native.Text(transfer,"peer"))+" · "+T("state."+state),state));}row.Children.Add(badges);
-            row.Children.Add(new C.Border {Margin=new W.Thickness(0,5,0,0),Child=Label(T("ui.content_size","bytes",Number(item.Row,"bytes")),"Muted",11)});
+            var footer=new C.DockPanel {Margin=new W.Thickness(0,5,0,0),LastChildFill=true};
+            if(item.ContentId!=null) {object id=item.ContentId;var copy=Button(T("history.copy_local"),delegate {Operate(new {command="copy",id=id,local_only=true});},false,true);copy.ToolTip=T("ui.copy_hint");copy.Margin=new W.Thickness(8,0,0,0);copy.SetResourceReference(C.Control.BackgroundProperty,"Card");copy.SetResourceReference(C.Control.BorderBrushProperty,"Card");C.DockPanel.SetDock(copy,C.Dock.Right);footer.Children.Add(copy);}
+            if(footer.Children.Count>0) row.Children.Add(footer);
             var button=Button(T("ui.history_detail"),delegate {selectedHistory=item;Navigate("detail");});button.Content=row;button.HorizontalAlignment=W.HorizontalAlignment.Stretch;button.HorizontalContentAlignment=W.HorizontalAlignment.Stretch;button.Padding=new W.Thickness(0);button.BorderThickness=new W.Thickness(0);button.SetResourceReference(C.Control.BackgroundProperty,"Card");A.AutomationProperties.SetName(button,T("format."+Native.Text(item.Row,"format"))+" "+Time(item.Row)+" "+T("ui.history_detail"));
             if(group.Children.Count>0) {var separator=new C.Border {Height=1};separator.SetResourceReference(C.Border.BackgroundProperty,"Border");group.Children.Add(separator);}group.Children.Add(button);
+        }
+        W.UIElement Snippet(HistoryGroup item) {
+            string key=Convert.ToString(item.ContentId,CultureInfo.InvariantCulture);
+            var slot=new C.Border {Margin=new W.Thickness(0,6,0,0)};snippetSlots[key]=slot;
+            object cached;
+            if(snippets.TryGetValue(key,out cached)) FillSnippet(slot,cached);
+            else LoadSnippet(key,item.ContentId,Native.Text(item.Row,"format"),Number(item.Row,"bytes"));
+            return slot;
+        }
+        void FillSnippet(C.Border slot,object value) {
+            if(value is string && ((string)value).Length>0) {var text=Label((string)value,"Text",13);text.TextWrapping=W.TextWrapping.NoWrap;text.TextTrimming=W.TextTrimming.CharacterEllipsis;slot.Child=text;}
+            else if(value is B.BitmapSource) slot.Child=new C.Image {Source=(B.BitmapSource)value,MaxHeight=56,HorizontalAlignment=W.HorizontalAlignment.Left,Stretch=M.Stretch.Uniform};
+            else slot.Child=null;
+        }
+        void LoadSnippet(string key,object id,string format,long bytes) {
+            // Images above 4 MiB keep the plain row; the detail view still previews them.
+            if(snippetLoading.Contains(key) || (format=="png" && bytes>4*1024*1024)) return;
+            snippetLoading.Add(key);
+            Task.Run(async delegate {
+                object value="";
+                await gate.WaitAsync();
+                try {
+                    var answer=Request(new {command="preview",id=id});Check(answer);byte[] data=Convert.FromBase64String(Native.Text(answer,"base64"));
+                    if(Native.Text(answer,"format")=="text") {string text=Encoding.UTF8.GetString(data,0,Math.Min(data.Length,4096));string line=String.Join(" ",text.Split(new[]{' ','\t','\r','\n'},StringSplitOptions.RemoveEmptyEntries));value=line.Length>240?line.Substring(0,240)+"…":line;}
+                    else {var bitmap=new B.BitmapImage();bitmap.BeginInit();bitmap.CacheOption=B.BitmapCacheOption.OnLoad;bitmap.DecodePixelHeight=112;bitmap.StreamSource=new MemoryStream(data);bitmap.EndInit();bitmap.Freeze();value=bitmap;}
+                } catch {value="";}
+                finally {gate.Release();}
+                Post(new Action(delegate {snippetLoading.Remove(key);if(closed) return;snippets[key]=value;C.Border slot;if(snippetSlots.TryGetValue(key,out slot)) FillSnippet(slot,value);}));
+            });
+        }
+        void PruneSnippets() {
+            var live=new HashSet<string>(groups.Where(g=>g.ContentId!=null).Select(g=>Convert.ToString(g.ContentId,CultureInfo.InvariantCulture)));
+            foreach(string key in snippets.Keys.Where(k=>!live.Contains(k)).ToList()) snippets.Remove(key);
+            if(detailKey!=null && !live.Contains(detailKey)) {detailKey=null;detailAnswer=null;}
         }
         void HistoryPage() {
             body.Children.Add(Label(T("ui.session_history"),"Muted",12));
@@ -403,9 +489,10 @@ partial class Native {
             var item=selectedHistory;body.Children.Add(Label(T("format."+Native.Text(item.Row,"format")),"Text",21,true));body.Children.Add(new C.Border {Margin=new W.Thickness(0,5,0,10),Child=Label(Time(item.Row,true)+" · "+T("ui.content_size","bytes",Number(item.Row,"bytes")),"Muted",12)});
             var preview=Group(T("history.preview"));
             if(item.ContentId==null) Row(preview,T("ui.content_unavailable"));else {
-                int render=generation;Row(preview,T("common.working"));
-                Task.Run(async delegate {await gate.WaitAsync();try {var answer=Request(new {command="preview",id=item.ContentId});Check(answer);byte[] data=Convert.FromBase64String(Native.Text(answer,"base64"));if(data.Length>8*1024*1024) throw new IOException("Preview exceeds limit");Post(new Action(delegate {
-                    if(render!=generation || closed) return;preview.Children.Clear();
+                int render=generation;string key=Convert.ToString(item.ContentId,CultureInfo.InvariantCulture);var known=key==detailKey?detailAnswer:null;
+                if(known==null) Row(preview,T("common.working"));
+                Task.Run(async delegate {await gate.WaitAsync();try {var answer=known??Request(new {command="preview",id=item.ContentId});Check(answer);byte[] data=Convert.FromBase64String(Native.Text(answer,"base64"));if(data.Length>8*1024*1024) throw new IOException("Preview exceeds limit");Post(new Action(delegate {
+                    if(render!=generation || closed) return;detailKey=key;detailAnswer=answer;preview.Children.Clear();
                     if(Native.Text(answer,"format")=="text") {var text=new C.TextBox {Text=Utf8.GetString(data),IsReadOnly=true,TextWrapping=W.TextWrapping.Wrap,AcceptsReturn=true,VerticalScrollBarVisibility=C.ScrollBarVisibility.Auto,MaxHeight=260,MinHeight=100,Padding=new W.Thickness(14),BorderThickness=new W.Thickness(0),Background=Brush("Card"),Foreground=Brush("Text"),FontFamily=new M.FontFamily("Consolas"),FontSize=12*textScale};A.AutomationProperties.SetName(text,T("history.preview"));preview.Children.Add(text);}else {var bitmap=new B.BitmapImage();bitmap.BeginInit();bitmap.CacheOption=B.BitmapCacheOption.OnLoad;bitmap.StreamSource=new MemoryStream(data);bitmap.EndInit();bitmap.Freeze();preview.Children.Add(new C.Image {Source=bitmap,MaxHeight=260,Margin=new W.Thickness(14),Stretch=M.Stretch.Uniform});}
                 }));}catch(Exception e) {Post(new Action(delegate {if(render==generation) {preview.Children.Clear();Row(preview,T("ui.expired"),e.Message);}}));}finally {gate.Release();}});
             }
@@ -434,6 +521,8 @@ partial class Native {
             var combo=new C.ComboBox {ItemsSource=options,SelectedIndex=Math.Max(0,selected),MinWidth=140,MaxWidth=210,VerticalAlignment=W.VerticalAlignment.Center,FontSize=12.5*textScale,Padding=new W.Thickness(6),Foreground=Brush("Text"),Template=(C.ControlTemplate)Resources["Choice"]};
             var itemStyle=new W.Style(typeof(C.ComboBoxItem));itemStyle.Setters.Add(new W.Setter(C.Control.ForegroundProperty,Brush("Text")));itemStyle.Setters.Add(new W.Setter(C.Control.BackgroundProperty,Brush("Card")));itemStyle.Setters.Add(new W.Setter(C.Control.PaddingProperty,new W.Thickness(9,6,9,6)));combo.ItemContainerStyle=itemStyle;
             A.AutomationProperties.SetName(combo,String.Join(", ",options));
+            combo.DropDownOpened+=delegate {choosing=true;};
+            combo.DropDownClosed+=delegate {choosing=false;if(deferredRender && !modal) {deferredRender=false;Render();}};
             combo.SelectionChanged+=delegate {if(combo.SelectedIndex>=0) changed(combo.SelectedIndex);};return combo;
         }
         void Numeric(C.StackPanel group,string key,string label,long divisor=1) {
@@ -441,8 +530,8 @@ partial class Native {
             input.TextChanged+=delegate {edits[key]=input.Text;};var actions=new C.StackPanel {Orientation=C.Orientation.Horizontal};actions.Children.Add(input);var apply=Button(T("ui.apply"),delegate {long count;if(!Int64.TryParse(input.Text,out count) || count<0 || (key=="history_limit" && count>10000) || (key=="history_memory_bytes" && count>64) || (key=="history_bytes" && count>1024)) {Notice(label+": "+T("common.error","detail","Invalid value"),true);return;}Configure(new Dictionary<string,object>{{key,count*divisor}});},true);apply.Margin=new W.Thickness(8,0,0,0);actions.Children.Add(apply);Row(group,label,key=="history_limit"?T("ui.limit_hint"):null,actions);
         }
         void SettingsPage() {
-            var sync=Group(T("ui.sync"));foreach(string key in new[]{"send","receive","automatic","text","png"}) Setting(sync,key,key=="send"?T("ui.send_hint"):key=="receive"?T("ui.receive_hint"):key=="automatic"?T("ui.automatic_hint"):null);
-            Setting(Group(T("setting.notifications")),"notifications",T("ui.notification_hint"));
+            var types=Group(T("ui.content_types"));foreach(string key in new[]{"text","png"}) Setting(types,key,null);
+            Setting(Group(),"notifications",T("ui.notification_hint"));
             var retention=Group(T("history.retention"));string[] modes={"off","status","content"};Row(retention,T("ui.keep"),null,Combo(modes.Select(m=>T("history.mode."+m)).ToArray(),Array.IndexOf(modes,Native.Text(settings,"history")),delegate(int index) {Configure(new Dictionary<string,object>{{"history",modes[index]}});}));Row(retention,T("history.storage_hint"));Numeric(retention,"history_limit",T("history.limit"));Row(retention,T("history.clear"),T("ui.clear_hint"),Button(T("ui.clear"),ClearHistory));
             var advanced=new C.Expander {Foreground=Brush("Text"),Header=T("ui.storage_limits","text",Number(settings,"history_memory_bytes")/1048576,"images",Number(settings,"history_bytes")/1048576),Margin=new W.Thickness(0,12,0,0)};var quotas=new C.StackPanel();Numeric(quotas,"history_memory_bytes",T("format.text")+" (MiB)",1048576);Numeric(quotas,"history_bytes",T("format.png")+" (MiB)",1048576);advanced.Content=Card(quotas);body.Children.Add(advanced);
             var computer=Group(T("ui.this_computer"));var start=Toggle(T("ui.start_login"),autostartState=="enabled",delegate(bool enabled) {Operate(new {command="autostart",enabled=(bool?)enabled},delegate(Dictionary<string,object> answer) {var result=Dict(Get(answer,"status"));autostartState=Native.Text(result,"state");autostartMessage=Native.Text(result,"message");});});start.IsEnabled=autostartState!="unknown";Row(computer,T("ui.start_login"),autostartState=="enabled"?T("common.on"):autostartState=="disabled"?T("common.off"):autostartMessage,start);

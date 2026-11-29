@@ -2,9 +2,10 @@
 //! Only synthetic fixtures are exchanged. Requires SHUTTLI_DATA_DIR explicitly.
 #[cfg(windows)]
 fn main() -> Result<(), String> {
+    use shuttli_model::mobile::Capabilities;
     use shuttli_model::sync::{DeliveryState, EventId, Format};
     use shuttli_protocol::{FrameV2 as Frame, Hello};
-    use shuttli_transport::{WireVersion, read_live_frame, write_live_frame};
+    use shuttli_transport::{read_frame, read_turn_reply, write_frame};
     use std::{process::Command, time::Duration};
     fn cli(args: &[&str]) -> Result<serde_json::Value, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -32,7 +33,22 @@ fn main() -> Result<(), String> {
     cli(&["set", "automatic", "off"])?;
     cli(&["set", "notifications", "off"])?;
     let address = shuttli_adapters::discovery::snapshot()?.own;
-    let (identity, _) = shuttli_identity::Identity::generate()?;
+    // The lower device id leads the session. This driver polls, so it needs
+    // an identity that sorts before the agent's.
+    let agent = hex::decode(
+        status["status"]["device"]
+            .as_str()
+            .ok_or("missing device id")?,
+    )
+    .map_err(|e| e.to_string())?;
+    let identity = (0..256)
+        .map(|_| shuttli_identity::Identity::generate().map(|(identity, _)| identity))
+        .find(|identity| {
+            identity
+                .as_ref()
+                .is_ok_and(|identity| identity.id.as_slice() < agent.as_slice())
+        })
+        .ok_or("no leading synthetic identity")??;
     let id = identity.id;
     let epoch = shuttli_adapters::random_epoch()?;
     let mut clipboard = shuttli_adapters::clipboard::open()?;
@@ -48,11 +64,12 @@ fn main() -> Result<(), String> {
             .connect(rustls::pki_types::ServerName::try_from("shuttli.local").unwrap(),stream).await.map_err(|e|e.to_string())?;
         let server = shuttli_identity::device_id(tls.get_ref().1.peer_certificates().unwrap()[0].as_ref())?;
         if hex::encode(server) != status["status"]["device"].as_str().unwrap() {return Err("local TLS identity mismatch".into());}
-        shuttli_transport::write_hello(&mut tls,&Hello::V1 {name:"Synthetic Windows acceptance peer".into(),epoch}).await?;
-        shuttli_transport::read_hello(&mut tls).await?;
-        let version = WireVersion::V1;
-        if !matches!(read_live_frame(&mut tls,version).await?,Frame::Select {initiator} if initiator==id) {return Err("selection failed".into());}
-        write_live_frame(&mut tls,&Frame::Select {initiator:id},version).await?;
+        // Live delivery only: no roster or history notices are requested.
+        let capabilities=Capabilities {peer_hints:false,history_change:false,..Capabilities::live()};
+        shuttli_transport::write_hello(&mut tls,&Hello::V3 {name:"Synthetic Windows acceptance peer".into(),epoch,capabilities}).await?;
+        if !matches!(shuttli_transport::read_hello(&mut tls).await?,Hello::V3 {..}) {return Err("agent did not answer HELLO v3".into());}
+        if !matches!(read_frame(&mut tls).await?,Frame::Select {initiator} if initiator==id) {return Err("selection failed".into());}
+        write_frame(&mut tls,&Frame::Select {initiator:id}).await?;
         tokio::time::sleep(Duration::from_millis(150)).await;
         let mut png=Vec::new();
         {let mut encoder=png::Encoder::new(&mut png,3,2);encoder.set_color(png::ColorType::Rgba);encoder.set_depth(png::BitDepth::Eight);
@@ -60,11 +77,11 @@ fn main() -> Result<(), String> {
         for (sequence,(format,bytes)) in [(Format::Text,"Windows TLS 中文 😀\r\nline\nCR\rend".as_bytes().to_vec()),(Format::Png,png.clone())].into_iter().enumerate() {
             let payload=shuttli_adapters::content::payload(format,bytes)?;
             let event=EventId {origin:id,epoch,seq:sequence as u64+1};
-            let outcome=shuttli_transport::send_live_version(&mut tls,shuttli_transport::LiveOffer {event,metadata:&payload.meta,body:&payload.data},||true,|_|Ok(()),||{},version).await?;
+            let outcome=shuttli_transport::send_live(&mut tls,shuttli_transport::LiveOffer {event,metadata:&payload.meta,body:&payload.data},||true,|_|Ok(()),||{}).await?;
             if !matches!(outcome,shuttli_transport::SendOutcome::Applied) {return Err("receiver did not confirm APPLIED".into());}
             if clipboard.read()?.stamp.digest!=payload.meta.digest {return Err("actual Windows clipboard differs from TLS body".into());}
-            write_live_frame(&mut tls,&Frame::Status {event},version).await?;
-            if !matches!(read_live_frame(&mut tls,version).await?,Frame::Receipt {event:e,state:Some(DeliveryState::Applied)} if e==event) {return Err("durable APPLIED receipt missing".into());}
+            write_frame(&mut tls,&Frame::Status {event}).await?;
+            if !matches!(read_turn_reply(&mut tls,id,server).await?,Frame::Receipt {event:e,state:Some(DeliveryState::Applied)} if e==event) {return Err("durable APPLIED receipt missing".into());}
             println!("PASS: TLS incoming {format:?}, native OS readback and durable APPLIED receipt");
         }
         cli(&["peer",&hex::encode(id),"send","on"])?;
@@ -78,14 +95,14 @@ fn main() -> Result<(), String> {
         let deadline=tokio::time::Instant::now()+Duration::from_secs(5);
         loop {
             if tokio::time::Instant::now()>deadline {return Err("outgoing transfer timeout".into());}
-            write_live_frame(&mut tls,&Frame::Poll,version).await?;
-            match read_live_frame(&mut tls,version).await? {
+            write_frame(&mut tls,&Frame::Poll).await?;
+            match read_turn_reply(&mut tls,id,server).await? {
                 Frame::Idle=>tokio::time::sleep(Duration::from_millis(100)).await,
                 Frame::Offer {meta,..}=>{
-                    write_live_frame(&mut tls,&Frame::Ready,version).await?;
+                    write_frame(&mut tls,&Frame::Ready).await?;
                     let body=shuttli_transport::receive_body(&mut tls,&meta,||true).await?;
                     if body!=outgoing.data.as_ref() {return Err("outgoing body mismatch".into());}
-                    write_live_frame(&mut tls,&Frame::Applied,version).await?;break;
+                    write_frame(&mut tls,&Frame::Applied).await?;break;
                 },other=>return Err(format!("unexpected outgoing frame: {other:?}")),
             }
         }

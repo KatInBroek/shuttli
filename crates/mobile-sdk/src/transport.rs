@@ -10,10 +10,7 @@ use shuttli_model::{
     sync::{DeviceId, EventId, Format, Metadata},
 };
 use shuttli_protocol::{FrameV2, Hello};
-use shuttli_transport::{
-    FrameReader, WireVersion, read_frame, read_hello, read_live_frame, write_frame, write_hello,
-    write_live_frame,
-};
+use shuttli_transport::{FrameReader, read_frame, read_hello, write_frame, write_hello};
 use std::{
     collections::{BTreeMap, VecDeque},
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -28,7 +25,7 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-const PORT: u16 = 45987;
+use shuttli_protocol::PORT;
 type Result<T> = std::result::Result<T, String>;
 
 pub fn tailscale_ipv4(ip: Ipv4Addr) -> bool {
@@ -281,8 +278,12 @@ async fn accept_peer(
         .await
         .map_err(|_| "HELLO timeout")??;
     let legacy_pull = matches!(remote, Hello::V2 { .. });
-    let (remote_name, remote_epoch, capabilities, version) = match remote {
-        Hello::V1 { name, epoch } => (name, epoch, Capabilities::legacy_desktop(), WireVersion::V1),
+    let (remote_name, remote_epoch, capabilities) = match remote {
+        Hello::V1 { name, .. } => {
+            let endpoint = SocketAddr::new(address.ip(), PORT).to_string();
+            outdated(&context, remote_id, name, endpoint);
+            return Err(OUTDATED.into());
+        }
         Hello::V2 {
             name,
             epoch,
@@ -292,14 +293,9 @@ async fn accept_peer(
             name,
             epoch,
             capabilities,
-        } => (name, epoch, capabilities, WireVersion::V2),
+        } => (name, epoch, capabilities),
     };
-    let hello = if version == WireVersion::V1 {
-        Hello::V1 {
-            name: context.name.clone(),
-            epoch: context.epoch,
-        }
-    } else if legacy_pull {
+    let hello = if legacy_pull {
         Hello::V2 {
             name: context.name.clone(),
             epoch: context.epoch,
@@ -346,28 +342,15 @@ async fn accept_peer(
     let (sender, commands) = mpsc::channel(8);
     let cleanup = sender.downgrade();
     register_route(&context, remote_id, remote_id, sender).await?;
-    let result = if version == WireVersion::V1 {
-        live_v1_session(
-            &mut tls,
-            remote_id,
-            remote_epoch,
-            generation,
-            &context,
-            commands,
-            false,
-        )
-        .await
-    } else {
-        mobile_session(
-            &mut tls,
-            remote_id,
-            remote_epoch,
-            generation,
-            &context,
-            commands,
-        )
-        .await
-    };
+    let result = mobile_session(
+        &mut tls,
+        remote_id,
+        remote_epoch,
+        generation,
+        &context,
+        commands,
+    )
+    .await;
     finish_session(&context, remote_id, generation, &cleanup).await;
     result
 }
@@ -405,20 +388,16 @@ async fn connect_candidate(candidate: Candidate, context: SessionContext) -> Res
     if remote_id != candidate.hint.id {
         return Err("hinted identity mismatch".into());
     }
-    let hello = if candidate.hint.capabilities.history_pull {
-        Hello::V3 {
+    write_hello(
+        &mut tls,
+        &Hello::V3 {
             name: context.name.clone(),
             epoch: context.epoch,
             capabilities: Capabilities::live(),
-        }
-    } else {
-        Hello::V1 {
-            name: context.name.clone(),
-            epoch: context.epoch,
-        }
-    };
-    write_hello(&mut tls, &hello).await?;
-    let (remote_name, remote_epoch, capabilities, version) =
+        },
+    )
+    .await?;
+    let (remote_name, remote_epoch, capabilities) =
         match timeout(Duration::from_secs(5), read_hello(&mut tls))
             .await
             .map_err(|_| "HELLO timeout")??
@@ -427,12 +406,11 @@ async fn connect_candidate(candidate: Candidate, context: SessionContext) -> Res
                 name,
                 epoch,
                 capabilities,
-            } => (name, epoch, capabilities, WireVersion::V2),
-            Hello::V2 { name, epoch, .. } => {
-                (name, epoch, Capabilities::pull_only(), WireVersion::V2)
-            }
-            Hello::V1 { name, epoch } => {
-                (name, epoch, Capabilities::legacy_desktop(), WireVersion::V1)
+            } => (name, epoch, capabilities),
+            Hello::V2 { name, epoch, .. } => (name, epoch, Capabilities::pull_only()),
+            Hello::V1 { name, .. } => {
+                outdated(&context, remote_id, name, address.to_string());
+                return Err(OUTDATED.into());
             }
         };
     write_frame(
@@ -461,30 +439,26 @@ async fn connect_candidate(candidate: Candidate, context: SessionContext) -> Res
     let (sender, commands) = mpsc::channel(8);
     let cleanup = sender.downgrade();
     register_route(&context, remote_id, context.identity.id, sender).await?;
-    let result = if version == WireVersion::V1 {
-        live_v1_session(
-            &mut tls,
-            remote_id,
-            remote_epoch,
-            generation,
-            &context,
-            commands,
-            true,
-        )
-        .await
-    } else {
-        mobile_session(
-            &mut tls,
-            remote_id,
-            remote_epoch,
-            generation,
-            &context,
-            commands,
-        )
-        .await
-    };
+    let result = mobile_session(
+        &mut tls,
+        remote_id,
+        remote_epoch,
+        generation,
+        &context,
+        commands,
+    )
+    .await;
     finish_session(&context, remote_id, generation, &cleanup).await;
     result
+}
+
+const OUTDATED: &str = "peer runs a version older than 0.1.2 and needs an update";
+/// A peer that only speaks the retired v1 protocol is listed offline, so the
+/// device list can ask for an update instead of the peer silently missing.
+fn outdated(context: &SessionContext, id: DeviceId, name: String, endpoint: String) {
+    if let Ok(mut directory) = context.peers.lock() {
+        let _ = directory.observed_outdated(id, name, endpoint);
+    }
 }
 
 fn observe_peer(
@@ -592,7 +566,7 @@ async fn mobile_session<S: AsyncRead + AsyncWrite + Unpin>(
     let leader = !live_protocol || shuttli_transport::leads_session(context.identity.id, source);
     let mut granted = leader;
     let mut pending_poll = false;
-    let mut poll = tokio::time::interval(Duration::from_millis(500));
+    let mut poll = tokio::time::interval(shuttli_transport::POLL_INTERVAL);
     poll.tick().await;
     let mut poll_needed = false;
     let history = &context.history;
@@ -616,6 +590,9 @@ async fn mobile_session<S: AsyncRead + AsyncWrite + Unpin>(
     let mut renew_roster = Instant::now();
     let mut last_history_revision = None;
     let mut next_notice = Instant::now();
+    // A live leader polls every POLL_INTERVAL; prolonged silence means its route
+    // died without closing TCP, so the source must not stay "online".
+    let mut last_frame = Instant::now();
     loop {
         if !pending_list && pending_body.is_none() {
             let current = history
@@ -799,11 +776,15 @@ async fn mobile_session<S: AsyncRead + AsyncWrite + Unpin>(
             }
             _ = refresh.tick() => {
                 refresh_needed = true;
+                if live_protocol && !leader && last_frame.elapsed() > Duration::from_secs(20) {
+                    return Err("leader stopped polling".into());
+                }
                 if (pending_list || pending_body.is_some()) && request_started.elapsed() > Duration::from_secs(30) {
                     return Err("history response timeout".into());
                 }
             }
             frame = frame_reader.read(stream) => {
+                last_frame = Instant::now();
                 match frame? {
                     FrameV2::PeerList { revision, peers: hints } => {
                         peers.lock().map_err(|_| "peer directory unavailable")?
@@ -918,87 +899,6 @@ async fn mobile_session<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-/// Original live loop. Initiator determines Poll ownership exactly as v1
-/// desktops do; the receiving platform only supplies the commit adapter.
-async fn live_v1_session<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: &mut S,
-    source: DeviceId,
-    source_epoch: [u8; 16],
-    _generation: u64,
-    context: &SessionContext,
-    mut commands: mpsc::Receiver<SendCommand>,
-    initiator: bool,
-) -> Result<()> {
-    let version = WireVersion::V1;
-    let mut stop = context.stop.clone();
-    loop {
-        if commands.is_closed() && commands.is_empty() {
-            return Err("session superseded".into());
-        }
-        if initiator {
-            if let Ok(command) = commands.try_recv() {
-                execute_v1_send(stream, &command, context).await?;
-            }
-            write_live_frame(stream, &FrameV2::Poll, version).await?;
-        }
-        let frame = tokio::select! {
-            _ = stop.changed() => { if *stop.borrow() { return Ok(()); } else { continue; } }
-            frame = timeout(Duration::from_secs(20), read_live_frame(stream, version)) => frame.map_err(|_| "live session timeout")??,
-        };
-        match frame {
-            FrameV2::Poll if !initiator => {
-                if let Ok(command) = commands.try_recv() {
-                    if !execute_v1_send(stream, &command, context).await? {
-                        write_live_frame(stream, &FrameV2::Idle, version).await?;
-                    }
-                } else {
-                    write_live_frame(stream, &FrameV2::Idle, version).await?;
-                }
-            }
-            FrameV2::Idle if initiator => {}
-            FrameV2::Offer { event, meta } => {
-                let generation = context
-                    .history
-                    .lock()
-                    .map_err(|_| "history unavailable")?
-                    .generation();
-                timeout(
-                    Duration::from_secs(20),
-                    receive_offer_version(
-                        stream,
-                        ReceiveSource {
-                            id: source,
-                            epoch: source_epoch,
-                            generation,
-                        },
-                        event,
-                        meta,
-                        context,
-                        version,
-                    ),
-                )
-                .await
-                .map_err(|_| "receive timeout")??;
-            }
-            FrameV2::Status { event } => {
-                let state = receipt_state(context, source, event)?;
-                write_live_frame(
-                    stream,
-                    &FrameV2::Receipt {
-                        event,
-                        state: Some(state),
-                    },
-                    version,
-                )
-                .await?;
-            }
-            _ => return Err("unexpected v1 live operation".into()),
-        }
-        if initiator {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-    }
-}
 fn receipt_state(
     context: &SessionContext,
     source: DeviceId,
@@ -1022,29 +922,6 @@ fn receipt_state(
         },
     )
 }
-async fn execute_v1_send<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: &mut S,
-    command: &SendCommand,
-    context: &SessionContext,
-) -> Result<bool> {
-    let (outcome, offered) = timeout(
-        Duration::from_secs(20),
-        send_offer_version(stream, command, context, WireVersion::V1),
-    )
-    .await
-    .ok()
-    .and_then(std::result::Result::ok)
-    .unwrap_or((SendState::Unknown, true));
-    if let Ok(mut results) = context.results.lock() {
-        results.insert((command.event(), command.target()), outcome);
-    }
-    if outcome == SendState::Unknown {
-        Err("outgoing result unknown".into())
-    } else {
-        Ok(offered)
-    }
-}
-
 fn can_receive(context: &SessionContext, source: DeviceId) -> bool {
     let permitted = context.peers.lock().ok().is_some_and(|directory| {
         directory
@@ -1249,21 +1126,13 @@ async fn send_offer<S: AsyncRead + AsyncWrite + Unpin>(
     command: &SendCommand,
     context: &SessionContext,
 ) -> Result<(SendState, bool)> {
-    send_offer_version(stream, command, context, WireVersion::V2).await
-}
-async fn send_offer_version<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: &mut S,
-    command: &SendCommand,
-    context: &SessionContext,
-    version: WireVersion,
-) -> Result<(SendState, bool)> {
     if command.event().origin != context.identity.id
         || command.event().epoch != context.epoch
         || command.event().seq == 0
     {
         return Ok((SendState::Failed, false));
     }
-    let result = shuttli_transport::send_live_version(
+    let result = shuttli_transport::send_live(
         stream,
         shuttli_transport::LiveOffer {
             event: command.event(),
@@ -1295,7 +1164,6 @@ async fn send_offer_version<S: AsyncRead + AsyncWrite + Unpin>(
                 results.insert((command.event(), command.target()), SendState::Sending);
             }
         },
-        version,
     )
     .await?;
     Ok(match result {
@@ -1314,7 +1182,7 @@ async fn receive_offer<S: AsyncRead + AsyncWrite + Unpin>(
     meta: Metadata,
     context: &SessionContext,
 ) -> Result<()> {
-    receive_offer_version(
+    receive_from(
         stream,
         ReceiveSource {
             id: source,
@@ -1324,7 +1192,6 @@ async fn receive_offer<S: AsyncRead + AsyncWrite + Unpin>(
         event,
         meta,
         context,
-        WireVersion::V2,
     )
     .await
 }
@@ -1333,13 +1200,12 @@ struct ReceiveSource {
     epoch: [u8; 16],
     generation: u64,
 }
-async fn receive_offer_version<S: AsyncRead + AsyncWrite + Unpin>(
+async fn receive_from<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     received_from: ReceiveSource,
     event: EventId,
     meta: Metadata,
     context: &SessionContext,
-    version: WireVersion,
 ) -> Result<()> {
     let ReceiveSource {
         id: source,
@@ -1373,12 +1239,11 @@ async fn receive_offer_version<S: AsyncRead + AsyncWrite + Unpin>(
         || !shuttli_transport::valid_metadata(&meta)
         || !allowed()
     {
-        write_live_frame(
+        write_frame(
             stream,
             &FrameV2::Error {
                 code: "offer_rejected".into(),
             },
-            version,
         )
         .await?;
         return Ok(());
@@ -1388,7 +1253,7 @@ async fn receive_offer_version<S: AsyncRead + AsyncWrite + Unpin>(
         .lock()
         .map_err(|_| "history unavailable")?
         .source_activity(generation, source, HistoryActivity::Receiving, Some(event));
-    write_live_frame(stream, &FrameV2::Ready, version).await?;
+    write_frame(stream, &FrameV2::Ready).await?;
     let body = shuttli_transport::receive_body(stream, &meta, allowed).await?;
     // Recheck and commit before acknowledging; background/clear revokes generation.
     if !allowed() {
@@ -1414,7 +1279,7 @@ async fn receive_offer_version<S: AsyncRead + AsyncWrite + Unpin>(
             },
             None,
         );
-    write_live_frame(
+    write_frame(
         stream,
         &if committed {
             FrameV2::Applied
@@ -1423,7 +1288,6 @@ async fn receive_offer_version<S: AsyncRead + AsyncWrite + Unpin>(
                 code: "receive_not_committed".into(),
             }
         },
-        version,
     )
     .await
 }

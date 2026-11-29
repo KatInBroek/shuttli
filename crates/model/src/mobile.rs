@@ -38,6 +38,8 @@ impl Capabilities {
             ..Self::pull_only()
         }
     }
+    /// What a peer that only speaks the retired v1 protocol can do. Current
+    /// versions no longer connect to such a peer; they list it with this set.
     pub const fn legacy_desktop() -> Self {
         Self {
             peer_hints: false,
@@ -45,6 +47,11 @@ impl Capabilities {
             history_change: false,
             accept_live_offer: true,
         }
+    }
+    /// The peer last identified itself with the retired v1 protocol and must
+    /// be updated before it can sync with this device.
+    pub fn requires_update(&self) -> bool {
+        *self == Self::legacy_desktop()
     }
 }
 

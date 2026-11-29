@@ -3,7 +3,8 @@ use sha2::{Digest, Sha256};
 use shuttli_model::sync::Format;
 use std::io::Cursor;
 
-pub const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_BYTES: usize = shuttli_model::sync::MAX_CONTENT_BYTES as usize;
+pub const MAX_TEXT_BYTES: usize = shuttli_model::sync::MAX_TEXT_BYTES as usize;
 pub const MAX_PIXELS: usize = 4 * 1024 * 1024;
 
 pub fn canonical_digest(format: Format, data: &[u8]) -> Result<[u8; 32], &'static str> {
@@ -13,7 +14,7 @@ pub fn canonical_digest(format: Format, data: &[u8]) -> Result<[u8; 32], &'stati
     let mut hash = Sha256::new();
     match format {
         Format::Text => {
-            if data.len() > 1024 * 1024 {
+            if data.len() > MAX_TEXT_BYTES {
                 return Err("text exceeds 1 MiB");
             }
             let text = std::str::from_utf8(data).map_err(|_| "invalid UTF-8")?;

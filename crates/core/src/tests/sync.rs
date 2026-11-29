@@ -206,6 +206,38 @@ fn automatic_off_observes_baseline_without_later_replaying_it() {
 }
 
 #[test]
+fn content_restored_after_an_empty_clipboard_is_not_a_new_copy() {
+    let mut e = engine();
+    e.baseline(Some(stamp(0)));
+    assert_eq!(e.observe(stamp(4), &meta(4)).unwrap().len(), 2);
+    // The owner exits; the clipboard is empty, then a manager restores it.
+    e.observe_empty(ClipboardStamp {
+        generation: 5,
+        ..stamp(9)
+    });
+    assert!(
+        e.observe(
+            ClipboardStamp {
+                generation: 6,
+                ..stamp(4)
+            },
+            &meta(4)
+        )
+        .unwrap()
+        .is_empty()
+    );
+    // Received content still needs the current (restored) value as baseline.
+    let ticket = e.receive([3; 32], incoming([3; 32]), meta(7)).unwrap();
+    assert_eq!(ticket.baseline().generation, 6);
+    // A received write is remembered too, so it is never echoed back.
+    e.written(stamp(7));
+    e.observe_empty(stamp(8));
+    assert!(e.observe(stamp(7), &meta(7)).unwrap().is_empty());
+    // Different content is a new copy.
+    assert_eq!(e.observe(stamp(5), &meta(5)).unwrap().len(), 2);
+}
+
+#[test]
 fn independent_observation_invalidates_inflight_write_even_if_readback_is_old() {
     let mut e = engine();
     let ticket = e.receive([3; 32], incoming([3; 32]), meta(9)).unwrap();

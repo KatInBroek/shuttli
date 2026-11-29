@@ -18,6 +18,11 @@ from gi.repository import Gtk, Gdk, GLib, Pango
 ASSETS = Path(__file__).resolve().parent
 
 
+
+def needs_update(peer):
+    """The peer greeted us with the retired v1 protocol (set by the agent)."""
+    return peer.get('needs_update', False)
+
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app, path):
         super().__init__(application=app, title=NAME, default_width=850, default_height=620)
@@ -329,24 +334,13 @@ class Window(Gtk.ApplicationWindow):
             hero_icon.set_wrap(False)
             headings = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
             hero.append(headings)
-            state = {(True, True): 'tray.both', (True, False): 'tray.send_only', (False, True): 'tray.receive_only', (False, False): 'tray.paused'}[(self.settings['send'], self.settings['receive'])]
-            self.label(headings, self.t(state), 'hero-title')
-            self.label(headings, self.t('ui.automatic' if self.settings['automatic'] else 'ui.manual'), 'muted')
+            # The switches below say what is enabled; the header says who is reached right now.
+            title = self.label(headings, self.t('ui.online_count', online=0, total=0), 'hero-title')
+            active = self.group(self.t('ui.syncing_now'))
             counts = status.get('devices', {})
-            group = self.group(self.t('nav.devices'))
-            statistics = Gtk.Box(spacing=18, homogeneous=True)
-            statistics.add_css_class('row')
-            group.append(statistics)
-            for key, label in [('discovered', 'status.discovered'), ('send', 'status.allowed_send'), ('receive', 'status.allowed_receive')]:
-                metric = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-                statistics.append(metric)
-                self.label(metric, self.t(label), 'muted')
-                self.label(metric, str(counts.get(key, 0)), 'hero-title')
-            self.label(self.content, self.t('status.permissions_hint'), 'muted')
-            group = self.group(self.t('ui.directions'))
+            group = self.group(self.t('ui.sync'))
             self.toggle(group, 'send', self.t('ui.send_hint'))
             self.toggle(group, 'receive', self.t('ui.receive_hint'))
-            group = self.group(self.t('ui.sync_mode'))
             self.toggle(group, 'automatic', self.t('ui.automatic_hint'))
             button = Gtk.Button(label=self.t('action.send'))
             button.add_css_class('suggested-action')
@@ -368,6 +362,27 @@ class Window(Gtk.ApplicationWindow):
             def peers_ready(a):
                 if a['type'] == 'devices':
                     self.peers = a['devices']
+                    online = sum(1 for p in self.peers if p['online'] and not needs_update(p))
+                    title.set_text(self.t('ui.online_count', online=online, total=len(self.peers)))
+                    reachable = [p for p in self.peers if p['online'] and not needs_update(p)]
+                    if not reachable:
+                        self.row(active, self.t('ui.none_online'), self.t('devices.help'))
+                    for peer in reachable:
+                        policy = self.settings['peers'].get(peer['id'], DEFAULT_POLICY)
+                        chips = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+                        for key in ('send', 'receive'):
+                            if self.settings[key] and policy[key]:
+                                chip = self.label(chips, ('↑ ' if key == 'send' else '↓ ') + self.t('ui.device_sending' if key == 'send' else 'ui.device_receiving'), 'badge')
+                                chip.add_css_class('success')
+                        if chips.get_first_child() is None:
+                            self.label(chips, self.t('ui.device_paused'), 'muted')
+                        button = Gtk.Button()
+                        button.add_css_class('row-button')
+                        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+                        button.set_child(box)
+                        self.row(box, peer['name'], control=chips)
+                        button.connect('clicked', lambda _, peer=peer: self.open_device(peer))
+                        active.append(button)
                 self.call({'command': '_history'}, history_ready, quiet=True)
             self.call({'command': 'devices'}, peers_ready, quiet=True)
             details = Gtk.Expander(label=self.t('status.details'))
@@ -403,7 +418,7 @@ class Window(Gtk.ApplicationWindow):
                 button.add_css_class('row-button')
                 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
                 button.set_child(box)
-                state = self.t('devices.online' if peer['online'] else 'devices.offline')
+                state = self.t('devices.needs_update' if needs_update(peer) else 'devices.online' if peer['online'] else 'devices.offline')
                 title = peer['name'] + '   ·   ' + state
                 directions = self.t('status.directions', send=self.t('common.on' if policy['send'] else 'common.off'), receive=self.t('common.on' if policy['receive'] else 'common.off'))
                 subtitle = peer['id'][:12] + ' · ' + directions
@@ -414,7 +429,6 @@ class Window(Gtk.ApplicationWindow):
                 self.row(box, title, subtitle, Gtk.Image.new_from_icon_name('go-next-symbolic'))
                 button.connect('clicked', lambda _, peer=peer: self.open_device(peer))
                 group.append(button)
-            self.label(self.content, self.t('devices.help'), 'muted')
         self.call({'command': 'devices'}, render)
 
     def open_device(self, peer):
@@ -429,7 +443,7 @@ class Window(Gtk.ApplicationWindow):
             self.settings = answer['settings']
             policy = dict(DEFAULT_POLICY, **self.settings['peers'].get(peer['id'], {}))
             self.label(self.content, peer['name'], 'hero-title')
-            self.label(self.content, peer['address'] + ' · ' + self.t('devices.online' if peer['online'] else 'devices.offline'), 'muted')
+            self.label(self.content, peer['address'] + ' · ' + self.t('devices.needs_update' if needs_update(peer) else 'devices.online' if peer['online'] else 'devices.offline'), 'muted')
             if peer['online'] and peer.get('sends_here') is False:
                 self.label(self.content, self.t('devices.not_sending_here', name=peer['name']), 'muted')
             self.row(self.group(), self.t('status.fingerprint'), peer['id'])
@@ -519,7 +533,7 @@ class Window(Gtk.ApplicationWindow):
         content.append(top)
         direction = '↓' if entry['direction'] == 'receive' else '↑' if entry['direction'] == 'send' else '•'
         self.label(top, direction + '  ' + self.t('format.' + entry['format'])).set_hexpand(True)
-        self.label(top, datetime.fromtimestamp(entry['time']).strftime('%H:%M:%S'), 'muted')
+        self.label(top, datetime.fromtimestamp(entry['time']).strftime('%H:%M:%S') + ' · ' + self.t('ui.content_size', bytes=entry['bytes']), 'muted')
         if entry['local']:
             self.label(content, self.t('ui.local_copy'), 'muted')
         if not entry['transfers']:
@@ -531,7 +545,6 @@ class Window(Gtk.ApplicationWindow):
             self.label(row, source, 'muted').set_hexpand(True)
             badge = self.label(row, self.t('state.' + transfer['state']), 'badge')
             badge.add_css_class({'applied': 'success', 'failed': 'error', 'unknown': 'warning', 'sending': 'info', 'receiving': 'info'}.get(transfer['state'], 'muted'))
-        self.label(content, self.t('ui.content_size', bytes=entry['bytes']), 'muted')
         button.set_child(content)
         button.connect('clicked', lambda *_: self.open_history(entry))
         box.append(button)
@@ -615,10 +628,10 @@ class Window(Gtk.ApplicationWindow):
             if answer['type'] != 'settings':
                 return
             self.settings = answer['settings']
-            group = self.group(self.t('ui.sync'))
-            for key, hint in [('send', 'ui.send_hint'), ('receive', 'ui.receive_hint'), ('automatic', 'ui.automatic_hint'), ('text', None), ('png', None)]:
-                self.toggle(group, key, self.t(hint) if hint else None)
-            self.toggle(self.group(self.t('setting.notifications')), 'notifications', self.t('ui.notification_hint'))
+            group = self.group(self.t('ui.content_types'))
+            for key in ('text', 'png'):
+                self.toggle(group, key)
+            self.toggle(self.group(), 'notifications', self.t('ui.notification_hint'))
             group = self.group(self.t('history.retention'))
             modes = ['off', 'status', 'content']
             chooser = Gtk.DropDown.new_from_strings([self.t('history.mode.' + mode) for mode in modes])

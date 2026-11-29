@@ -220,7 +220,7 @@ impl Service {
                         Err(e) => self.state.borrow_mut().last_error = Some(format!("{e:?}")),
                     }
                 } else {
-                    self.state.borrow_mut().core.baseline(Some(v.stamp));
+                    self.state.borrow_mut().core.observe_empty(v.stamp);
                 }
             }
             Err(e) => {
@@ -804,6 +804,7 @@ impl Service {
                     let policy = s.settings.peers.get(&peer.id).cloned().unwrap_or_default();
                     devices.send += usize::from(s.settings.send && policy.send);
                     devices.receive += usize::from(s.settings.receive && policy.receive);
+                    devices.online += usize::from(peer.online && !peer.needs_update);
                 }
                 return Ok(Answer::Status {
                     status: Status {

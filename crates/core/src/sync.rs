@@ -84,6 +84,10 @@ pub struct SyncCore {
     settings: Settings,
     peers: BTreeMap<DeviceId, String>,
     baseline: Option<ClipboardStamp>,
+    /// Digest of the last content this device held. An empty or unsupported
+    /// clipboard moves the baseline but not this, so a clipboard manager
+    /// restoring the same content after its owner exits is not a new copy.
+    content: Option<Digest>,
 }
 impl SyncCore {
     pub fn new(device: DeviceId, epoch: [u8; 16], settings: Settings) -> Self {
@@ -95,6 +99,7 @@ impl SyncCore {
             settings,
             peers: BTreeMap::new(),
             baseline: None,
+            content: None,
         }
     }
     pub fn revision(&self) -> u64 {
@@ -176,14 +181,24 @@ impl SyncCore {
         } else {
             self.settings.receive && p.receive
         }) && meta.size <= p.max_bytes
-            && meta.size <= 8 * 1024 * 1024
+            && meta.size <= shuttli_model::sync::MAX_CONTENT_BYTES
             && match meta.format {
-                Format::Text => self.settings.text && p.text && meta.size <= 1024 * 1024,
+                Format::Text => {
+                    self.settings.text && p.text && meta.size <= shuttli_model::sync::MAX_TEXT_BYTES
+                }
                 Format::Png => self.settings.png && p.png,
             }
     }
     pub fn baseline(&mut self, stamp: Option<ClipboardStamp>) {
         self.baseline = stamp;
+        if let Some(stamp) = stamp {
+            self.content = Some(stamp.digest);
+        }
+    }
+    /// The clipboard holds nothing this device can sync. Received writes must
+    /// still see it as the current value; the last content stays remembered.
+    pub fn observe_empty(&mut self, stamp: ClipboardStamp) {
+        self.baseline = Some(stamp);
     }
     /// Called for a stable external observation. Equal content is conservative:
     /// clipboard-manager reassertions must never relay received bytes.
@@ -202,7 +217,8 @@ impl SyncCore {
         meta: &Metadata,
     ) -> Result<Observation, Rejection> {
         let old = self.baseline.replace(stamp);
-        if old.is_none() || old.is_some_and(|b| b.digest == stamp.digest) {
+        let previous = self.content.replace(stamp.digest);
+        if old.is_none() || previous == Some(stamp.digest) {
             return Ok(Observation {
                 local_event: None,
                 publications: Vec::new(),
@@ -329,6 +345,7 @@ impl SyncCore {
     /// They have no return value capable of authorizing publication.
     pub fn written(&mut self, stamp: ClipboardStamp) {
         self.baseline = Some(stamp);
+        self.content = Some(stamp.digest);
     }
     pub fn may_send(&self, p: &Publication) -> bool {
         p.revision == self.revision && self.allowed(p.target, &p.meta, true)

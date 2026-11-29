@@ -8,10 +8,9 @@ use shuttli_core::sync::Publication;
 use shuttli_model::mobile::{Capabilities, PeerHint, PeerList};
 use shuttli_model::sync::*;
 use shuttli_ports::sync::{Network, NetworkEvent, Payload, Result};
+use shuttli_protocol::PORT;
 use shuttli_protocol::{FrameV2, Hello};
-use shuttli_transport::{
-    read_frame as read_v2_frame, read_hello, write_frame as write_v2_frame, write_hello,
-};
+use shuttli_transport::{read_frame, read_hello, write_frame, write_hello};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     net::{IpAddr, SocketAddr},
@@ -23,18 +22,19 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite},
     net::{TcpListener, TcpStream},
     sync::{Mutex, Semaphore},
     time::timeout,
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
-const PORT: u16 = 45987;
 const DEADLINE: Duration = Duration::from_secs(20);
-use shuttli_protocol::FrameV1 as Frame;
+/// How long a non-leading side waits for one frame before re-checking
+/// whether its session was replaced.
+const NON_LEADER_IDLE: Duration = Duration::from_secs(5);
 /// Time out idle polls before consuming bytes. Once a frame starts, finish it
 /// within the transfer deadline or close the session rather than retry mid-frame.
-async fn read_v2_frame_or_idle(
+async fn read_frame_or_idle(
     stream: &mut (impl AsyncRead + Unpin),
     idle: Duration,
 ) -> Result<Option<FrameV2>> {
@@ -42,35 +42,14 @@ async fn read_v2_frame_or_idle(
     match timeout(idle, stream.read(&mut first)).await {
         Err(_) => return Ok(None),
         Ok(Err(error)) => return Err(error.to_string()),
-        Ok(Ok(0)) => return Err("history connection closed".into()),
+        Ok(Ok(0)) => return Err("session closed".into()),
         Ok(Ok(_)) => {}
     }
     let mut prefixed = std::io::Cursor::new(first).chain(stream);
-    timeout(DEADLINE, read_v2_frame(&mut prefixed))
+    timeout(DEADLINE, read_frame(&mut prefixed))
         .await
-        .map_err(|_| "v2 frame timed out")?
+        .map_err(|_| "frame timed out")?
         .map(Some)
-}
-
-async fn write_frame(s: &mut (impl AsyncWrite + Unpin), v: &Frame) -> Result<()> {
-    let b = serde_json::to_vec(v).map_err(|e| e.to_string())?;
-    if b.len() > 16384 {
-        return Err("frame too large".into());
-    }
-    s.write_u32(b.len() as u32)
-        .await
-        .map_err(|e| e.to_string())?;
-    s.write_all(&b).await.map_err(|e| e.to_string())?;
-    s.flush().await.map_err(|e| e.to_string())
-}
-async fn read_frame(s: &mut (impl AsyncRead + Unpin)) -> Result<Frame> {
-    let n = s.read_u32().await.map_err(|e| e.to_string())? as usize;
-    if n == 0 || n > 16384 {
-        return Err("invalid frame size".into());
-    }
-    let mut b = vec![0; n];
-    s.read_exact(&mut b).await.map_err(|e| e.to_string())?;
-    serde_json::from_slice(&b).map_err(|_| "invalid protocol frame".into())
 }
 fn peer(id: DeviceId, name: String, address: SocketAddr) -> PeerInfo {
     PeerInfo {
@@ -80,6 +59,7 @@ fn peer(id: DeviceId, name: String, address: SocketAddr) -> PeerInfo {
         online: true,
         capabilities: Capabilities::legacy_desktop(),
         sends_here: None,
+        needs_update: false,
     }
 }
 struct Outbound {
@@ -111,6 +91,10 @@ struct Shared {
     queries: Mutex<VecDeque<Query>>,
     budget: Mutex<(Instant, u32)>,
     receive_slots: Semaphore,
+    /// Wakes idle session pollers when local work is queued for a peer.
+    outbound: tokio::sync::Notify,
+    /// Peers already reported as speaking only the retired v1 protocol.
+    outdated: Mutex<HashMap<DeviceId, String>>,
 }
 pub struct TailscaleNetwork {
     events: tokio::sync::mpsc::Receiver<NetworkEvent>,
@@ -171,6 +155,8 @@ impl TailscaleNetwork {
                         queries: Mutex::new(VecDeque::new()),
                         budget: Mutex::new((Instant::now(), 0)),
                         receive_slots: Semaphore::new(2),
+                        outbound: tokio::sync::Notify::new(),
+                        outdated: Mutex::new(HashMap::new()),
                     });
                     ready_worker.store(true, Ordering::SeqCst);
                     run_network(shared, listener, sends, query_rx, refresh_worker, net.peers).await;
@@ -233,7 +219,7 @@ async fn run_network(
                     handshakes.1+=1;
                     if let Ok(slot)=slots.clone().try_acquire_owned(){
                         let state=shared.clone();
-                        tokio::spawn(async move{let _slot=slot;let _=incoming_connection(state,stream,address).await;});
+                        tokio::spawn(async move{let _slot=slot;let result=incoming_connection(state,stream,address).await;diagnose("incoming session ended",address,&result);});
                     }
                 }
             },
@@ -245,6 +231,8 @@ async fn run_network(
                     report(&shared,&out,DeliveryState::Failed,"outgoing peer capacity reached".into()).await;continue;
                 }
                 if let Some(old)=pending.insert(target,out){report(&shared,&old,DeliveryState::Superseded,"superseded by a newer copy".into()).await;}
+                drop(pending);
+                shared.outbound.notify_waiters();
             }
         }
     }
@@ -291,17 +279,27 @@ impl Network for TailscaleNetwork {
 }
 trait Duplex: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Duplex for T {}
+/// What the HELLO exchange settled about the remote peer.
+#[derive(Clone, Copy)]
+struct Negotiated {
+    epoch: [u8; 16],
+    capabilities: Capabilities,
+}
 async fn selected(
     s: &Shared,
     tls: &mut impl Duplex,
     mut info: PeerInfo,
     initiator: DeviceId,
     id: DeviceId,
-    epoch: [u8; 16],
-    capabilities: Capabilities,
+    remote: Negotiated,
 ) -> Result<Arc<std::sync::atomic::AtomicBool>> {
+    let Negotiated {
+        epoch,
+        capabilities,
+    } = remote;
     let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
     info.capabilities = capabilities;
+    s.outdated.lock().await.remove(&id);
     {
         let mut sessions = s.sessions.lock().await;
         sessions.retain(|_, v| v.live.load(Ordering::SeqCst));
@@ -314,6 +312,15 @@ async fn selected(
             if old.epoch == epoch && old.live.load(Ordering::SeqCst) && old.initiator <= initiator {
                 return Err("preferred session already active".into());
             }
+            diagnostic(&format!(
+                "replacing session with {} ({})",
+                old.peer.address,
+                if old.epoch == epoch {
+                    "competing route"
+                } else {
+                    "peer restarted"
+                }
+            ));
             old.live.store(false, Ordering::SeqCst);
         }
         sessions.insert(
@@ -328,9 +335,9 @@ async fn selected(
         );
     }
     let result = async {
-        write_frame(tls, &Frame::Select { initiator }).await?;
+        write_frame(tls, &FrameV2::Select { initiator }).await?;
         match read_frame(tls).await? {
-            Frame::Select { initiator: other } if other == initiator => Ok(()),
+            FrameV2::Select { initiator: other } if other == initiator => Ok(()),
             _ => Err("session selection mismatch".into()),
         }
     };
@@ -346,41 +353,7 @@ async fn selected(
         .map_err(|_| "application busy")?;
     Ok(live)
 }
-#[derive(Debug)]
-enum ConnectFailure {
-    HelloVersion(DeviceId),
-    Other(String),
-}
-impl From<String> for ConnectFailure {
-    fn from(error: String) -> Self {
-        Self::Other(error)
-    }
-}
-impl From<&str> for ConnectFailure {
-    fn from(error: &str) -> Self {
-        Self::Other(error.into())
-    }
-}
 async fn connect(s: Arc<Shared>, address: SocketAddr) -> Result<()> {
-    match connect_attempt(s.clone(), address, true, None).await {
-        Ok(()) => Ok(()),
-        Err(ConnectFailure::HelloVersion(identity)) => {
-            connect_attempt(s, address, false, Some(identity))
-                .await
-                .map_err(|failure| match failure {
-                    ConnectFailure::Other(error) => error,
-                    ConnectFailure::HelloVersion(_) => "HELLO negotiation failed".into(),
-                })
-        }
-        Err(ConnectFailure::Other(error)) => Err(error),
-    }
-}
-async fn connect_attempt(
-    s: Arc<Shared>,
-    address: SocketAddr,
-    prefer_v2: bool,
-    expected_id: Option<DeviceId>,
-) -> std::result::Result<(), ConnectFailure> {
     let mut tls = timeout(Duration::from_secs(5), async {
         let stream = TcpStream::connect(address)
             .await
@@ -405,41 +378,29 @@ async fn connect_attempt(
             .ok_or("missing server identity")?
             .as_ref(),
     )?;
-    if expected_id.is_some_and(|expected| expected != id) {
-        return Err("retry identity mismatch".into());
-    }
-    let (name, remote_epoch, capabilities, v2) = timeout(Duration::from_secs(5), async {
+    // A v1-only peer cannot parse this HELLO and closes the connection. It is
+    // reported as outdated when its own connection attempt reaches us.
+    let (name, remote_epoch, capabilities) = timeout(Duration::from_secs(5), async {
         write_hello(
             &mut tls,
-            &if prefer_v2 {
-                Hello::V3 {
-                    name: s.name.clone(),
-                    epoch: s.epoch,
-                    capabilities: Capabilities::live(),
-                }
-            } else {
-                Hello::V1 {
-                    name: s.name.clone(),
-                    epoch: s.epoch,
-                }
+            &Hello::V3 {
+                name: s.name.clone(),
+                epoch: s.epoch,
+                capabilities: Capabilities::live(),
             },
         )
         .await?;
-        let remote = match read_hello(&mut tls).await {
-            Ok(hello) => hello,
-            Err(_) if prefer_v2 => return Err(ConnectFailure::HelloVersion(id)),
-            Err(error) => return Err(ConnectFailure::Other(error)),
-        };
-        match remote {
-            Hello::V1 { name, epoch } => {
-                Ok::<_, ConnectFailure>((name, epoch, Capabilities::legacy_desktop(), false))
-            }
+        match read_hello(&mut tls).await? {
             Hello::V3 {
                 name,
                 epoch,
                 capabilities,
-            } => Ok((name, epoch, capabilities, true)),
-            Hello::V2 { .. } => Err(ConnectFailure::HelloVersion(id)),
+            } => Ok((name, epoch, capabilities)),
+            Hello::V1 { name, .. } => {
+                outdated(&s, id, name, address).await;
+                Err(OUTDATED.to_string())
+            }
+            Hello::V2 { .. } => Err("unexpected HELLO version".to_string()),
         }
     })
     .await
@@ -450,61 +411,35 @@ async fn connect_attempt(
         peer(id, name, address),
         s.identity.id,
         id,
-        remote_epoch,
-        capabilities,
+        Negotiated {
+            epoch: remote_epoch,
+            capabilities,
+        },
     )
     .await?;
-    if v2 {
-        let result = serve_v2_session(&s, &mut tls, id, &live).await;
-        disconnected(&s, id, &live).await;
-        return result.map_err(ConnectFailure::Other);
-    }
-    let result = async {
-        while live.load(Ordering::SeqCst) {
-            if let Some(query) = take_query(&s, id).await {
-                query_transfer(&s, &mut tls, query).await?;
-            }
-            let pending = s.pending.lock().await.remove(&id);
-            if let Some(out) = pending {
-                let r = timeout(DEADLINE, send_transfer(&s, &mut tls, &out))
-                    .await
-                    .unwrap_or_else(|_| Err("transfer timed out; outcome unknown".into()));
-                if r.is_err() {
-                    enqueue_query(
-                        &s,
-                        Query {
-                            peer: out.permit.target(),
-                            event: out.permit.event(),
-                            attempts: 0,
-                        },
-                    )
-                    .await;
-                }
-                report_transfer(&s, &out, &r).await;
-                r?;
-            }
-            write_frame(&mut tls, &Frame::Poll).await?;
-            match timeout(DEADLINE, read_frame(&mut tls))
-                .await
-                .map_err(|_| "session idle timeout")??
-            {
-                Frame::Idle => {}
-                Frame::Status { event } => answer_query(&s, &mut tls, id, event).await?,
-                Frame::Offer { event, meta } => timeout(
-                    DEADLINE,
-                    receive_transfer(&s, &mut tls, id, event, meta, false),
-                )
-                .await
-                .map_err(|_| "receive timed out")??,
-                _ => return Err("unexpected poll response".into()),
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-        Ok(())
-    }
-    .await;
+    let result = serve_session(&s, &mut tls, id, &live).await;
     disconnected(&s, id, &live).await;
-    result.map_err(ConnectFailure::Other)
+    result
+}
+const OUTDATED: &str = "peer runs a version older than 0.1.2 and needs an update";
+/// Lists a peer that only speaks the retired v1 protocol as offline with the
+/// v1 capability set, which the UIs show as "needs an update". Reported once
+/// per name so a peer retrying every few seconds does not churn storage.
+async fn outdated(s: &Shared, id: DeviceId, name: String, address: SocketAddr) {
+    let mut info = peer(id, name, SocketAddr::new(address.ip(), PORT));
+    info.online = false;
+    info.capabilities = Capabilities::legacy_desktop();
+    info.needs_update = true;
+    if id == s.identity.id || s.sessions.lock().await.contains_key(&id) {
+        return;
+    }
+    let mut reported = s.outdated.lock().await;
+    if reported.get(&id) == Some(&info.name) || reported.len() >= 64 {
+        return;
+    }
+    if s.events.try_send(NetworkEvent::Peer(info.clone())).is_ok() {
+        reported.insert(id, info.name);
+    }
 }
 async fn discover(s: Arc<Shared>, mut addresses: Vec<IpAddr>, refresh: Arc<tokio::sync::Notify>) {
     let attempts = Arc::new(Semaphore::new(16));
@@ -550,7 +485,8 @@ async fn discover(s: Arc<Shared>, mut addresses: Vec<IpAddr>, refresh: Arc<tokio
                     let s = s.clone();
                     tokio::spawn(async move {
                         let _slot = slot;
-                        let _ = connect(s, address).await;
+                        let result = connect(s, address).await;
+                        diagnose("outgoing session ended", address, &result);
                         active_probes.lock().await.remove(&address);
                     });
                 }
@@ -574,18 +510,12 @@ async fn incoming_connection(s: Arc<Shared>, stream: TcpStream, address: SocketA
             .ok_or("missing client identity")?
             .as_ref(),
     )?;
-    let (name, remote_epoch, capabilities, v2) = timeout(Duration::from_secs(5), async {
-        let remote = read_hello(&mut tls).await?;
-        let (name, epoch, capabilities, reply) = match remote {
-            Hello::V1 { name, epoch } => (
-                name,
-                epoch,
-                Capabilities::legacy_desktop(),
-                Hello::V1 {
-                    name: s.name.clone(),
-                    epoch: s.epoch,
-                },
-            ),
+    let (name, remote_epoch, capabilities) = timeout(Duration::from_secs(5), async {
+        let (name, epoch, capabilities, reply) = match read_hello(&mut tls).await? {
+            Hello::V1 { name, .. } => {
+                outdated(&s, id, name, address).await;
+                return Err(OUTDATED.to_string());
+            }
             Hello::V3 {
                 name,
                 epoch,
@@ -611,13 +541,12 @@ async fn incoming_connection(s: Arc<Shared>, stream: TcpStream, address: SocketA
                 Hello::V2 {
                     name: s.name.clone(),
                     epoch: s.epoch,
-                    capabilities: shuttli_model::mobile::Capabilities::desktop(),
+                    capabilities: Capabilities::desktop(),
                 },
             ),
         };
-        let v2 = matches!(reply, Hello::V2 { .. } | Hello::V3 { .. });
         write_hello(&mut tls, &reply).await?;
-        Ok::<_, String>((name, epoch, capabilities, v2))
+        Ok::<_, String>((name, epoch, capabilities))
     })
     .await
     .map_err(|_| "HELLO timeout")??;
@@ -627,63 +556,13 @@ async fn incoming_connection(s: Arc<Shared>, stream: TcpStream, address: SocketA
         peer(id, name, SocketAddr::new(address.ip(), PORT)),
         id,
         id,
-        remote_epoch,
-        capabilities,
+        Negotiated {
+            epoch: remote_epoch,
+            capabilities,
+        },
     )
     .await?;
-    if v2 {
-        let result = serve_v2_session(&s, &mut tls, id, &live).await;
-        disconnected(&s, id, &live).await;
-        return result;
-    }
-    let result = async {
-        while live.load(Ordering::SeqCst) {
-            match timeout(DEADLINE, read_frame(&mut tls))
-                .await
-                .map_err(|_| "session idle timeout")??
-            {
-                Frame::Offer { event, meta } => timeout(
-                    DEADLINE,
-                    receive_transfer(&s, &mut tls, id, event, meta, false),
-                )
-                .await
-                .map_err(|_| "receive timed out")??,
-                Frame::Status { event } => answer_query(&s, &mut tls, id, event).await?,
-                Frame::Poll => {
-                    if let Some(query) = take_query(&s, id).await {
-                        query_transfer(&s, &mut tls, query).await?;
-                        continue;
-                    }
-                    let out = s.pending.lock().await.remove(&id);
-                    if let Some(out) = out {
-                        let r = timeout(DEADLINE, send_transfer(&s, &mut tls, &out))
-                            .await
-                            .unwrap_or_else(|_| Err("transfer timed out; outcome unknown".into()));
-                        if r.is_err() {
-                            enqueue_query(
-                                &s,
-                                Query {
-                                    peer: out.permit.target(),
-                                    event: out.permit.event(),
-                                    attempts: 0,
-                                },
-                            )
-                            .await;
-                        }
-                        report_transfer(&s, &out, &r).await;
-                        if matches!(r?, TransferResult::NotOffered) {
-                            write_frame(&mut tls, &Frame::Idle).await?;
-                        }
-                    } else {
-                        write_frame(&mut tls, &Frame::Idle).await?;
-                    }
-                }
-                _ => return Err("unexpected session frame".into()),
-            }
-        }
-        Ok(())
-    }
-    .await;
+    let result = serve_session(&s, &mut tls, id, &live).await;
     disconnected(&s, id, &live).await;
     result
 }
@@ -788,7 +667,9 @@ impl SendsHere {
         }
     }
 }
-async fn serve_v2_session(
+/// The leader owns request turns and polls; the other side answers. The lower
+/// device id leads, independent of who opened the connection.
+async fn serve_session(
     s: &Shared,
     tls: &mut impl Duplex,
     id: DeviceId,
@@ -799,10 +680,14 @@ async fn serve_v2_session(
         .lock()
         .await
         .get(&id)
-        .ok_or("missing v2 session")?
+        .ok_or("missing session")?
         .capabilities;
     let leader =
         capabilities.accept_live_offer && shuttli_transport::leads_session(s.identity.id, id);
+    // A live leader polls every POLL_INTERVAL. Prolonged silence means its
+    // route died without closing TCP (sleep, network change, power loss), so
+    // the peer must not stay "online" and block a fresh connection.
+    let expect_polls = !leader && capabilities.accept_live_offer;
     let mut last_roster: Option<Vec<PeerHint>> = None;
     let mut roster_revision = 0u64;
     let mut renew_roster = Instant::now();
@@ -829,7 +714,7 @@ async fn serve_v2_session(
                     let roster = direct_roster(s, id).await;
                     if last_roster.as_ref() != Some(&roster) || Instant::now() >= renew_roster {
                         roster_revision = roster_revision.saturating_add(1);
-                        write_v2_frame(
+                        write_frame(
                             tls,
                             &FrameV2::from(PeerList {
                                 revision: roster_revision,
@@ -847,7 +732,7 @@ async fn serve_v2_session(
                 match visible_history_revision(s, id).await {
                     Ok(current) if current.0 == s.revision.load(Ordering::SeqCst) => {
                         if last_history_revision != Some(current) {
-                            write_v2_frame(
+                            write_frame(
                                 tls,
                                 &FrameV2::HistoryChanged {
                                     revision: current.1,
@@ -863,29 +748,29 @@ async fn serve_v2_session(
         }
         if leader {
             if let Some(query) = take_query(s, id).await {
-                query_transfer_v2(s, tls, query).await?;
+                query_transfer(s, tls, query).await?;
             }
             let pending = s.pending.lock().await.remove(&id);
             if let Some(out) = pending {
-                send_pending_v2(s, tls, out).await?;
+                send_pending(s, tls, out).await?;
             }
-            write_v2_frame(tls, &FrameV2::Poll).await?;
+            write_frame(tls, &FrameV2::Poll).await?;
         }
+        let mut quiet = Duration::ZERO;
         let frame = loop {
-            let Some(frame) = read_v2_frame_or_idle(
-                tls,
-                if leader {
-                    DEADLINE
-                } else {
-                    Duration::from_secs(5)
-                },
-            )
-            .await?
-            else {
+            let wait = if leader { DEADLINE } else { NON_LEADER_IDLE };
+            let Some(frame) = read_frame_or_idle(tls, wait).await? else {
                 if leader {
                     return Err("live response timeout".into());
                 }
                 sends_here.report(s, id, live).await;
+                quiet += wait;
+                if expect_polls && quiet >= DEADLINE {
+                    return Err("peer stopped polling".into());
+                }
+                if !live.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
                 continue;
             };
             if matches!(
@@ -893,6 +778,7 @@ async fn serve_v2_session(
                 FrameV2::PeerList { .. } | FrameV2::HistoryChanged { .. }
             ) {
                 shuttli_transport::validate_notice(&frame, s.identity.id, id)?;
+                quiet = Duration::ZERO;
                 if matches!(frame, FrameV2::PeerList { .. }) {
                     sends_here.peer_list_received();
                 }
@@ -905,20 +791,20 @@ async fn serve_v2_session(
             FrameV2::Idle if leader => {}
             FrameV2::Poll if capabilities.accept_live_offer && !leader => {
                 if let Some(query) = take_query(s, id).await {
-                    query_transfer_v2(s, tls, query).await?;
+                    query_transfer(s, tls, query).await?;
                 } else {
                     let pending = s.pending.lock().await.remove(&id);
                     if let Some(out) = pending {
-                        if !send_pending_v2(s, tls, out).await? {
-                            write_v2_frame(tls, &FrameV2::Idle).await?;
+                        if !send_pending(s, tls, out).await? {
+                            write_frame(tls, &FrameV2::Idle).await?;
                         }
                     } else {
-                        write_v2_frame(tls, &FrameV2::Idle).await?;
+                        write_frame(tls, &FrameV2::Idle).await?;
                     }
                 }
             }
             FrameV2::Status { event } => {
-                answer_query_v2(s, tls, id, event).await?;
+                answer_query(s, tls, id, event).await?;
             }
             FrameV2::HistoryListRequest { cursor, limit } if capabilities.history_pull => {
                 let (reply, rx) = mpsc::sync_channel(1);
@@ -967,26 +853,40 @@ async fn serve_v2_session(
                 .map_err(|_| "history export timed out")??;
             }
             FrameV2::Offer { event, meta } => {
-                timeout(DEADLINE, receive_transfer(s, tls, id, event, meta, true))
+                timeout(DEADLINE, receive_transfer(s, tls, id, event, meta))
                     .await
                     .map_err(|_| "receive timed out")??;
             }
-            _ => return Err("unsupported v2 operation".into()),
+            _ => return Err("unexpected session frame".into()),
         }
         if leader {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            pace(s).await;
         }
     }
     Ok(())
 }
-async fn send_pending_v2(s: &Shared, tls: &mut impl Duplex, out: Outbound) -> Result<bool> {
+/// Local outbound work interrupts the leader's idle wait so a fresh copy is
+/// offered immediately instead of after the next poll turn.
+async fn pace(s: &Shared) {
+    // `notify_waiters` reaches a `Notified` future from the moment it exists.
+    let wake = s.outbound.notified();
+    tokio::select! {
+        _ = tokio::time::sleep(shuttli_transport::POLL_INTERVAL) => {}
+        _ = wake => {}
+    }
+}
+/// Offers one queued copy. Returns whether an OFFER was written, i.e. whether
+/// this turn was consumed.
+async fn send_pending(s: &Shared, tls: &mut impl Duplex, out: Outbound) -> Result<bool> {
     let result = timeout(
         DEADLINE,
         shuttli_transport::send_live(
             tls,
-            out.permit.event(),
-            out.permit.metadata(),
-            &out.payload.data,
+            shuttli_transport::LiveOffer {
+                event: out.permit.event(),
+                metadata: out.permit.metadata(),
+                body: &out.payload.data,
+            },
             || s.revision.load(Ordering::SeqCst) == out.permit.policy_revision(),
             |frame| shuttli_transport::validate_notice(&frame, s.identity.id, out.permit.target()),
             || {},
@@ -994,7 +894,24 @@ async fn send_pending_v2(s: &Shared, tls: &mut impl Duplex, out: Outbound) -> Re
     )
     .await
     .unwrap_or_else(|_| Err("transfer timed out; outcome unknown".into()));
-    let (state, detail) = match &result {
+    if result.is_err() {
+        enqueue_query(
+            s,
+            Query {
+                peer: out.permit.target(),
+                event: out.permit.event(),
+                attempts: 0,
+            },
+        )
+        .await;
+    }
+    let (state, detail) = classify(&result);
+    report(s, &out, state, detail).await;
+    result.map(|outcome| outcome != shuttli_transport::SendOutcome::NotOffered)
+}
+/// Delivery state follows the protocol outcome, never the wording of an error.
+fn classify(result: &Result<shuttli_transport::SendOutcome>) -> (DeliveryState, String) {
+    match result {
         Ok(shuttli_transport::SendOutcome::Applied) => (
             DeliveryState::Applied,
             "receiver confirmed its reception target".into(),
@@ -1007,26 +924,15 @@ async fn send_pending_v2(s: &Shared, tls: &mut impl Duplex, out: Outbound) -> Re
             (DeliveryState::Failed, safe_remote_error(reason))
         }
         Err(error) => (DeliveryState::Unknown, error.clone()),
-    };
-    if result.is_err() {
-        enqueue_query(
-            s,
-            Query {
-                peer: out.permit.target(),
-                event: out.permit.event(),
-                attempts: 0,
-            },
-        )
-        .await;
     }
-    report(s, &out, state, detail).await;
-    result.map(|outcome| outcome != shuttli_transport::SendOutcome::NotOffered)
 }
 
-async fn query_transfer_v2(s: &Shared, tls: &mut impl Duplex, mut query: Query) -> Result<()> {
+/// Asks the receiver for its recorded outcome of an uncertain transfer. The
+/// answer never re-applies content.
+async fn query_transfer(s: &Shared, tls: &mut impl Duplex, mut query: Query) -> Result<()> {
     let result = timeout(Duration::from_secs(5), async {
-        write_v2_frame(tls, &FrameV2::Status { event: query.event }).await?;
-        match read_v2_frame(tls).await? {
+        write_frame(tls, &FrameV2::Status { event: query.event }).await?;
+        match shuttli_transport::read_turn_reply(tls, s.identity.id, query.peer).await? {
             FrameV2::Receipt { event, state } if event == query.event => {
                 Ok(state.unwrap_or(DeliveryState::Unknown))
             }
@@ -1060,21 +966,44 @@ async fn query_transfer_v2(s: &Shared, tls: &mut impl Duplex, mut query: Query) 
         }
     }
 }
-async fn answer_query_v2(
+async fn answer_query(
     s: &Shared,
     tls: &mut impl Duplex,
     peer: DeviceId,
     event: EventId,
 ) -> Result<()> {
+    let state = receipt_state(s, peer, event).await?;
+    write_frame(tls, &FrameV2::Receipt { event, state }).await
+}
+/// Receipt lookup: only the event's origin may
+/// ask, answers are rate limited per agent, and the lookup stays well inside
+/// the querier's 5-second turn deadline.
+async fn receipt_state(
+    s: &Shared,
+    peer: DeviceId,
+    event: EventId,
+) -> Result<Option<DeliveryState>> {
     if event.origin != peer {
         return Err("receipt query owner mismatch".into());
+    }
+    {
+        let mut budget = s.budget.lock().await;
+        if budget.0.elapsed() > Duration::from_secs(60) {
+            *budget = (Instant::now(), 0)
+        }
+        if budget.1 >= 60 {
+            return Err("receipt query rate limit".into());
+        }
+        budget.1 += 1;
     }
     let (reply, rx) = mpsc::sync_channel(1);
     s.events
         .try_send(NetworkEvent::ReceiptQuery { peer, event, reply })
         .map_err(|_| "application busy")?;
-    let state = application_reply(rx).await?;
-    write_v2_frame(tls, &FrameV2::Receipt { event, state }).await
+    tokio::task::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(3)))
+        .await
+        .map_err(|_| "application stopped")?
+        .map_err(|_| "receipt lookup timeout")?
 }
 
 async fn report(s: &Shared, out: &Outbound, state: DeliveryState, detail: String) {
@@ -1090,24 +1019,6 @@ async fn report(s: &Shared, out: &Outbound, state: DeliveryState, detail: String
         })
         .await;
 }
-fn transfer_outcome(result: &Result<TransferResult>) -> (DeliveryState, String) {
-    match result {
-        Ok(TransferResult::Applied) => (
-            DeliveryState::Applied,
-            "receiver confirmed its reception target".into(),
-        ),
-        Ok(TransferResult::Rejected(message)) => (DeliveryState::Failed, message.clone()),
-        Ok(TransferResult::NotOffered) => (
-            DeliveryState::Cancelled,
-            "send cancelled before offer".into(),
-        ),
-        Err(message) => (DeliveryState::Unknown, message.clone()),
-    }
-}
-async fn report_transfer(s: &Shared, out: &Outbound, result: &Result<TransferResult>) {
-    let (state, detail) = transfer_outcome(result);
-    report(s, out, state, detail).await;
-}
 async fn enqueue_query(s: &Shared, query: Query) {
     let mut q = s.queries.lock().await;
     if q.len() < 64
@@ -1116,6 +1027,8 @@ async fn enqueue_query(s: &Shared, query: Query) {
             .any(|x| x.peer == query.peer && x.event == query.event)
     {
         q.push_back(query);
+        drop(q);
+        s.outbound.notify_waiters();
     }
 }
 async fn take_query(s: &Shared, peer: DeviceId) -> Option<Query> {
@@ -1123,124 +1036,43 @@ async fn take_query(s: &Shared, peer: DeviceId) -> Option<Query> {
     let position = q.iter().position(|x| x.peer == peer)?;
     q.remove(position)
 }
-async fn query_transfer(s: &Shared, tls: &mut impl Duplex, mut query: Query) -> Result<()> {
-    let result = timeout(Duration::from_secs(5), async {
-        write_frame(tls, &Frame::Status { event: query.event }).await?;
-        match read_frame(tls).await? {
-            Frame::Receipt { event, state }
-                if event == query.event
-                    && matches!(
-                        state,
-                        None | Some(DeliveryState::Applied | DeliveryState::Unknown)
-                    ) =>
-            {
-                Ok(state.unwrap_or(DeliveryState::Unknown))
-            }
-            _ => Err("invalid receipt response".into()),
-        }
-    })
-    .await
-    .unwrap_or_else(|_| Err("receipt query timeout".into()));
+/// Opt-in connection diagnostics (`SHUTTLI_NET_LOG=1`) on stderr. Reports
+/// addresses and sanitized failure reasons only, never clipboard content.
+fn diagnostics_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("SHUTTLI_NET_LOG").is_some_and(|v| v != "0"))
+}
+fn diagnostic(message: &str) {
+    if diagnostics_enabled() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        eprintln!(
+            "{} net {}.{:03}: {}",
+            shuttli_brand::NAME,
+            now.as_secs(),
+            now.subsec_millis(),
+            sanitize(message)
+        );
+    }
+}
+fn diagnose(context: &str, address: SocketAddr, result: &Result<()>) {
     match result {
-        Ok(state) => s
-            .events
-            .send(NetworkEvent::Delivery {
-                event: query.event,
-                peer: hex::encode(query.peer),
-                state,
-                detail: if state == DeliveryState::Applied {
-                    "durable receiver receipt recovered without reapplying clipboard"
-                } else {
-                    "receiver has no confirmed applied receipt"
-                }
-                .into(),
-            })
-            .await
-            .map_err(|_| "application stopped".into()),
-        Err(error) => {
-            if query.attempts < 2 {
-                query.attempts += 1;
-                enqueue_query(s, query).await;
-            }
-            Err(error)
-        }
+        Ok(()) => diagnostic(&format!("{context} {address}: closed")),
+        Err(e) => diagnostic(&format!("{context} {address}: {e}")),
     }
 }
-
-async fn answer_query(
-    s: &Shared,
-    tls: &mut impl Duplex,
-    peer: DeviceId,
-    event: EventId,
-) -> Result<()> {
-    if event.origin != peer {
-        return Err("receipt query owner mismatch".into());
-    }
-    {
-        let mut budget = s.budget.lock().await;
-        if budget.0.elapsed() > Duration::from_secs(60) {
-            *budget = (Instant::now(), 0)
-        }
-        if budget.1 >= 60 {
-            return Err("receipt query rate limit".into());
-        }
-        budget.1 += 1;
-    }
-    let (tx, rx) = mpsc::sync_channel(1);
-    s.events
-        .try_send(NetworkEvent::ReceiptQuery {
-            peer,
-            event,
-            reply: tx,
-        })
-        .map_err(|_| "application busy")?;
-    let state = tokio::task::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(3)))
-        .await
-        .map_err(|_| "application stopped")?
-        .map_err(|_| "receipt lookup timeout")??;
-    write_frame(tls, &Frame::Receipt { event, state }).await
-}
-fn safe_remote_error(message: &str) -> String {
-    let text: String = message
+/// Strips control and bidirectional-override characters from peer-supplied text.
+fn sanitize(message: &str) -> String {
+    message
         .chars()
         .filter(|c| !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
         .take(160)
-        .collect();
-    format!("remote rejected transfer: {text}")
+        .collect()
 }
-#[derive(Clone)]
-enum TransferResult {
-    NotOffered,
-    Applied,
-    Rejected(String),
+fn safe_remote_error(message: &str) -> String {
+    format!("remote rejected transfer: {}", sanitize(message))
 }
-async fn send_transfer(
-    s: &Shared,
-    tls: &mut impl Duplex,
-    out: &Outbound,
-) -> Result<TransferResult> {
-    match shuttli_transport::send_live_version(
-        tls,
-        shuttli_transport::LiveOffer {
-            event: out.permit.event(),
-            metadata: out.permit.metadata(),
-            body: &out.payload.data,
-        },
-        || s.revision.load(Ordering::SeqCst) == out.permit.policy_revision(),
-        |_| Err("unexpected live notice".into()),
-        || {},
-        shuttli_transport::WireVersion::V1,
-    )
-    .await?
-    {
-        shuttli_transport::SendOutcome::NotOffered => Ok(TransferResult::NotOffered),
-        shuttli_transport::SendOutcome::Applied => Ok(TransferResult::Applied),
-        shuttli_transport::SendOutcome::Rejected(reason) => {
-            Ok(TransferResult::Rejected(safe_remote_error(&reason)))
-        }
-    }
-}
-
 struct ReceiveGuard {
     permit: Option<tokio::sync::mpsc::OwnedPermit<NetworkEvent>>,
     event: EventId,
@@ -1267,30 +1099,15 @@ enum ReceiveReply<'a> {
     Applied,
     Error(&'a str),
 }
-async fn write_receive_reply(
-    tls: &mut impl Duplex,
-    v2: bool,
-    reply: ReceiveReply<'_>,
-) -> Result<()> {
-    if v2 {
-        let frame = match reply {
-            ReceiveReply::Ready => FrameV2::Ready,
-            ReceiveReply::Applied => FrameV2::Applied,
-            ReceiveReply::Error(reason) => FrameV2::Error {
-                code: receive_error_code(reason).into(),
-            },
-        };
-        write_v2_frame(tls, &frame).await
-    } else {
-        let frame = match reply {
-            ReceiveReply::Ready => Frame::Ready,
-            ReceiveReply::Applied => Frame::Applied,
-            ReceiveReply::Error(message) => Frame::Error {
-                message: message.into(),
-            },
-        };
-        write_frame(tls, &frame).await
-    }
+async fn write_receive_reply(tls: &mut impl Duplex, reply: ReceiveReply<'_>) -> Result<()> {
+    let frame = match reply {
+        ReceiveReply::Ready => FrameV2::Ready,
+        ReceiveReply::Applied => FrameV2::Applied,
+        ReceiveReply::Error(reason) => FrameV2::Error {
+            code: receive_error_code(reason).into(),
+        },
+    };
+    write_frame(tls, &frame).await
 }
 /// Portable, bounded reasons only. Never send OS paths or arbitrary diagnostics.
 fn receive_error_code(reason: &str) -> &'static str {
@@ -1324,7 +1141,6 @@ async fn receive_transfer(
     id: DeviceId,
     event: EventId,
     meta: Metadata,
-    v2: bool,
 ) -> Result<()> {
     let mut guard = ReceiveGuard {
         permit: Some(
@@ -1363,12 +1179,8 @@ async fn receive_transfer(
         Ok(slot) => slot,
         Err(_) => {
             guard.active = false;
-            write_receive_reply(
-                tls,
-                v2,
-                ReceiveReply::Error("global receive capacity reached"),
-            )
-            .await?;
+            write_receive_reply(tls, ReceiveReply::Error("global receive capacity reached"))
+                .await?;
             return Ok(());
         }
     };
@@ -1388,11 +1200,11 @@ async fn receive_transfer(
     let ticket = match decision {
         Ok(t) => t,
         Err(e) => {
-            write_receive_reply(tls, v2, ReceiveReply::Error(&e)).await?;
+            write_receive_reply(tls, ReceiveReply::Error(&e)).await?;
             return Ok(());
         }
     };
-    write_receive_reply(tls, v2, ReceiveReply::Ready).await?;
+    write_receive_reply(tls, ReceiveReply::Ready).await?;
     let bytes = shuttli_transport::receive_body(tls, &meta, || {
         s.revision.load(Ordering::SeqCst) == ticket.policy_revision()
     })
@@ -1424,19 +1236,20 @@ async fn receive_transfer(
         .map_err(|_| "application timeout")?;
     guard.active = false;
     match result {
-        Ok(()) => write_receive_reply(tls, v2, ReceiveReply::Applied).await,
-        Err(e) => write_receive_reply(tls, v2, ReceiveReply::Error(&e)).await,
+        Ok(()) => write_receive_reply(tls, ReceiveReply::Applied).await,
+        Err(e) => write_receive_reply(tls, ReceiveReply::Error(&e)).await,
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWriteExt;
 
     #[tokio::test(flavor = "current_thread")]
     async fn fragmented_v2_request_survives_the_idle_poll_deadline() {
         let (mut remote, mut local) = tokio::io::duplex(1024);
         assert!(
-            read_v2_frame_or_idle(&mut local, Duration::from_millis(5))
+            read_frame_or_idle(&mut local, Duration::from_millis(5))
                 .await
                 .unwrap()
                 .is_none()
@@ -1455,7 +1268,7 @@ mod tests {
             remote.write_all(&packet[2..]).await.unwrap();
         });
         assert!(matches!(
-            read_v2_frame_or_idle(&mut local, Duration::from_millis(5))
+            read_frame_or_idle(&mut local, Duration::from_millis(5))
                 .await
                 .unwrap(),
             Some(FrameV2::HistoryListRequest {
@@ -1595,6 +1408,8 @@ mod tests {
             queries: Mutex::new(VecDeque::new()),
             budget: Mutex::new((Instant::now(), 0)),
             receive_slots: Semaphore::new(2),
+            outbound: tokio::sync::Notify::new(),
+            outdated: Mutex::new(HashMap::new()),
         });
         let live = Arc::new(AtomicBool::new(true));
         shared.sessions.lock().await.insert(
@@ -1651,17 +1466,15 @@ mod tests {
         let running = shared.clone();
         let active = live.clone();
         let server_task =
-            tokio::spawn(
-                async move { serve_v2_session(&running, &mut server, phone, &active).await },
-            );
+            tokio::spawn(async move { serve_session(&running, &mut server, phone, &active).await });
         assert!(
-            matches!(read_v2_frame(&mut client).await.unwrap(), FrameV2::PeerList { revision: 1, peers } if peers.is_empty())
+            matches!(shuttli_transport::read_frame(&mut client).await.unwrap(), FrameV2::PeerList { revision: 1, peers } if peers.is_empty())
         );
         assert!(matches!(
-            read_v2_frame(&mut client).await.unwrap(),
+            shuttli_transport::read_frame(&mut client).await.unwrap(),
             FrameV2::HistoryChanged { revision: 1 }
         ));
-        write_v2_frame(
+        write_frame(
             &mut client,
             &FrameV2::HistoryListRequest {
                 cursor: None,
@@ -1671,12 +1484,12 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            matches!(read_v2_frame(&mut client).await.unwrap(), FrameV2::HistoryListResponse { items, .. } if items.len() == 1 && items[0].event == event)
+            matches!(shuttli_transport::read_frame(&mut client).await.unwrap(), FrameV2::HistoryListResponse { items, .. } if items.len() == 1 && items[0].event == event)
         );
-        write_v2_frame(&mut client, &FrameV2::HistoryGet { event })
+        write_frame(&mut client, &FrameV2::HistoryGet { event })
             .await
             .unwrap();
-        let length = match read_v2_frame(&mut client).await.unwrap() {
+        let length = match shuttli_transport::read_frame(&mut client).await.unwrap() {
             FrameV2::HistoryBody {
                 event: received,
                 metadata,
@@ -1719,6 +1532,8 @@ mod delivery_tests {
             queries: Mutex::new(VecDeque::new()),
             budget: Mutex::new((Instant::now(), 0)),
             receive_slots: Semaphore::new(2),
+            outbound: tokio::sync::Notify::new(),
+            outdated: Mutex::new(HashMap::new()),
         });
         let mut settings = Settings::default();
         settings.peers.insert(
@@ -1758,6 +1573,7 @@ mod delivery_tests {
                     online: true,
                     capabilities: Capabilities::legacy_desktop(),
                     sends_here: None,
+                    needs_update: false,
                 }))
                 .ok()
                 .unwrap();
@@ -1792,8 +1608,10 @@ mod delivery_tests {
                 info.clone(),
                 id,
                 id,
-                [1; 16],
-                capabilities
+                Negotiated {
+                    epoch: [1; 16],
+                    capabilities,
+                },
             )
             .await
             .is_err()
@@ -1803,14 +1621,24 @@ mod delivery_tests {
         let handshake = async {
             assert!(matches!(
                 read_frame(&mut remote).await.unwrap(),
-                Frame::Select { initiator } if initiator == id
+                FrameV2::Select { initiator } if initiator == id
             ));
-            write_frame(&mut remote, &Frame::Select { initiator: id })
+            write_frame(&mut remote, &FrameV2::Select { initiator: id })
                 .await
                 .unwrap();
         };
         let (new_live, ()) = tokio::join!(
-            selected(&shared, &mut local, info, id, id, [2; 16], capabilities),
+            selected(
+                &shared,
+                &mut local,
+                info,
+                id,
+                id,
+                Negotiated {
+                    epoch: [2; 16],
+                    capabilities,
+                }
+            ),
             handshake,
         );
         assert!(new_live.unwrap().load(Ordering::SeqCst));
@@ -1824,88 +1652,101 @@ mod delivery_tests {
         );
     }
     #[tokio::test(flavor = "current_thread")]
-    async fn legacy_hello_retry_is_pinned_to_the_authenticated_identity() {
-        for changed_identity in [false, true] {
-            let (shared, mut events, _) = fixture();
-            let first = Arc::new(Identity::generate().unwrap().0);
-            let expected = first.id;
-            let second = if changed_identity {
-                Arc::new(Identity::generate().unwrap().0)
-            } else {
-                first.clone()
-            };
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let legacy = tokio::spawn(async move {
-                let (socket, _) = listener.accept().await.unwrap();
-                let mut initial = TlsAcceptor::from(first.server.clone())
-                    .accept(socket)
-                    .await
-                    .unwrap();
-                assert!(matches!(
-                    read_hello(&mut initial).await.unwrap(),
-                    Hello::V3 { .. }
-                ));
-                drop(initial); // Original strict v1 parser closes after unsupported HELLO.
-                let (socket, _) = listener.accept().await.unwrap();
-                let mut retry = TlsAcceptor::from(second.server.clone())
-                    .accept(socket)
-                    .await
-                    .unwrap();
-                if changed_identity {
-                    return;
-                }
-                assert!(matches!(
-                    read_hello(&mut retry).await.unwrap(),
-                    Hello::V1 { .. }
-                ));
-                write_hello(
-                    &mut retry,
-                    &Hello::V1 {
-                        name: "Legacy peer".into(),
-                        epoch: [7; 16],
-                    },
+    async fn retired_v1_peer_is_listed_as_needing_an_update() {
+        let (shared, mut events, _) = fixture();
+        let old = Arc::new(Identity::generate().unwrap().0);
+        // Dialling an old peer: it cannot parse HELLO v3 and closes. No session,
+        // no retry with the retired protocol.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = old.clone();
+        let legacy = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut tls = TlsAcceptor::from(server.server.clone())
+                .accept(socket)
+                .await
+                .unwrap();
+            assert!(matches!(
+                read_hello(&mut tls).await.unwrap(),
+                Hello::V3 { .. }
+            ));
+        });
+        assert!(connect(shared.clone(), address).await.is_err());
+        legacy.await.unwrap();
+        assert!(events.try_recv().is_err());
+        assert!(shared.sessions.lock().await.is_empty());
+
+        // The old peer dialling us is identified once and never answered.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let running = shared.clone();
+        let accepting = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (socket, from) = listener.accept().await.unwrap();
+                assert_eq!(
+                    incoming_connection(running.clone(), socket, from)
+                        .await
+                        .unwrap_err(),
+                    OUTDATED
+                );
+            }
+        });
+        for _ in 0..2 {
+            let stream = TcpStream::connect(address).await.unwrap();
+            let mut tls = TlsConnector::from(old.client.clone())
+                .connect(
+                    rustls::pki_types::ServerName::try_from("shuttli.local").unwrap(),
+                    stream,
                 )
                 .await
                 .unwrap();
-                let Frame::Select { initiator } = read_frame(&mut retry).await.unwrap() else {
-                    panic!()
-                };
-                write_frame(&mut retry, &Frame::Select { initiator })
-                    .await
-                    .unwrap();
-                assert!(matches!(read_frame(&mut retry).await.unwrap(), Frame::Poll));
-                write_frame(&mut retry, &Frame::Idle).await.unwrap();
-            });
-            let running = shared.clone();
-            let connecting = tokio::spawn(async move { connect(running, address).await });
-            if changed_identity {
-                assert!(
-                    timeout(Duration::from_secs(2), connecting)
-                        .await
-                        .unwrap()
-                        .unwrap()
-                        .unwrap_err()
-                        .contains("identity mismatch")
-                );
-                assert!(events.try_recv().is_err());
-                assert!(shared.sessions.lock().await.is_empty());
-            } else {
-                let Some(NetworkEvent::Peer(peer)) = timeout(Duration::from_secs(2), events.recv())
-                    .await
-                    .unwrap()
-                else {
-                    panic!()
-                };
-                assert_eq!(peer.id, hex::encode(expected));
-                assert!(peer.online);
-                assert_eq!(peer.capabilities, Capabilities::legacy_desktop());
-                connecting.abort();
-            }
-            timeout(Duration::from_secs(2), legacy)
-                .await
-                .unwrap()
-                .unwrap();
+            write_hello(
+                &mut tls,
+                &Hello::V1 {
+                    name: "Old laptop".into(),
+                    epoch: [7; 16],
+                },
+            )
+            .await
+            .unwrap();
+            assert!(read_hello(&mut tls).await.is_err());
+        }
+        accepting.await.unwrap();
+        let Ok(NetworkEvent::Peer(peer)) = events.try_recv() else {
+            panic!("outdated peer was not reported")
+        };
+        assert_eq!(peer.id, hex::encode(old.id));
+        assert_eq!(peer.name, "Old laptop");
+        assert!(!peer.online);
+        assert!(peer.needs_update && peer.capabilities.requires_update());
+        assert!(events.try_recv().is_err(), "reported only once");
+        assert!(shared.sessions.lock().await.is_empty());
+    }
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn silent_leader_ends_the_session_instead_of_staying_online() {
+        // The peer with the lowest identity leads.
+        {
+            let peer_id = [0; 32];
+            let (shared, _events, _) = fixture();
+            let live = Arc::new(AtomicBool::new(true));
+            shared.sessions.lock().await.insert(
+                peer_id,
+                Session {
+                    epoch: [9; 16],
+                    initiator: peer_id,
+                    live: live.clone(),
+                    peer: peer(peer_id, "Silent".into(), "192.0.2.9:45987".parse().unwrap()),
+                    capabilities: Capabilities {
+                        peer_hints: false,
+                        history_change: false,
+                        ..Capabilities::live()
+                    },
+                },
+            );
+            // The remote end stays open but never polls, like a sleeping laptop.
+            let (mut local, _remote) = tokio::io::duplex(4096);
+            let result = serve_session(&shared, &mut local, peer_id, &live).await;
+            assert_eq!(result.unwrap_err(), "peer stopped polling");
         }
     }
     #[tokio::test(flavor = "current_thread")]
@@ -1913,7 +1754,7 @@ mod delivery_tests {
         let (shared, mut receiver, out) = fixture();
         fill(&shared, 64);
         let producer = tokio::spawn(async move {
-            report_transfer(&shared, &out, &Ok(TransferResult::Applied)).await;
+            report(&shared, &out, DeliveryState::Applied, "applied".into()).await;
         });
         tokio::task::yield_now().await;
         assert!(
@@ -1948,12 +1789,12 @@ mod delivery_tests {
         let (mut client, mut remote) = tokio::io::duplex(4096);
         let producer =
             tokio::spawn(async move { query_transfer(&shared, &mut client, query).await });
-        let Frame::Status { event } = read_frame(&mut remote).await.unwrap() else {
+        let FrameV2::Status { event } = read_frame(&mut remote).await.unwrap() else {
             panic!()
         };
         write_frame(
             &mut remote,
-            &Frame::Receipt {
+            &FrameV2::Receipt {
                 event,
                 state: Some(DeliveryState::Applied),
             },
@@ -2010,13 +1851,10 @@ mod delivery_tests {
             "arbitrary localized message",
         ] {
             assert_eq!(
-                transfer_outcome(&Ok(TransferResult::Rejected(text.into()))).0,
+                classify(&Ok(shuttli_transport::SendOutcome::Rejected(text.into()))).0,
                 DeliveryState::Failed
             );
-            assert_eq!(
-                transfer_outcome(&Err(text.into())).0,
-                DeliveryState::Unknown
-            );
+            assert_eq!(classify(&Err(text.into())).0, DeliveryState::Unknown);
         }
     }
 }

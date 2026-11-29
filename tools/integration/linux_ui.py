@@ -123,31 +123,31 @@ def run():
             pump(timeout=.25)
             ImageGrab.grab(bbox=(0, 0, window.get_width(), window.get_height()), xdisplay=os.environ['DISPLAY']).save(report/(name+'.png'))
         wait_for(lambda: window.t('ui.manual') in labels())
-        wait_for(lambda: window.t('status.allowed_send') in labels())
-        def statistics():
-            result = {}
-            for widget in descendants(window.content):
-                if isinstance(widget, Gtk.Label) and widget.get_text() in [window.t(k) for k in ('status.discovered', 'status.allowed_send', 'status.allowed_receive')]:
-                    parent = widget.get_parent()
-                    result[widget.get_text()] = [w.get_text() for w in descendants(parent) if isinstance(w, Gtk.Label)]
-            return result
-        assert '0' in statistics()[window.t('status.allowed_send')]
-        assert '2' in statistics()[window.t('status.allowed_receive')]
-        assert labels().index(window.t('status.discovered')) < labels().index(window.t('ui.directions'))
+        wait_for(lambda: window.t('ui.sync') in labels())
+        def send_now():
+            # None while the page is being rebuilt after a poll.
+            return next((w for w in descendants(window.content) if isinstance(w, Gtk.Button) and w.get_label() == window.t('action.send')), None)
+        def can_send():
+            button = send_now()
+            return button is not None and button.get_sensitive()
+        def cannot_send():
+            button = send_now()
+            return button is not None and not button.get_sensitive()
+        wait_for(cannot_send)
+        assert window.t('ui.syncing_now') in labels()
         window.fixture_counts = dict(discovered=3, send=1, receive=3)
         window.poll()
-        wait_for(lambda: '1' in statistics().get(window.t('status.allowed_send'), []))
+        wait_for(can_send)
         window.fixture_settings['send'] = False
         window.fixture_counts['send'] = 0
         window.revision += 1
         window.poll()
-        wait_for(lambda: '0' in statistics().get(window.t('status.allowed_send'), []))
+        wait_for(cannot_send)
         window.fixture_settings['send'] = True
         window.fixture_counts = dict(discovered=2, send=0, receive=2)
         window.revision += 1
         window.poll()
-        wait_for(lambda: '2' in statistics().get(window.t('status.discovered'), []))
-        results.append('device statistics precede directions and refresh for discovery and global permission changes')
+        results.append('one sync card; Send now follows discovery and global permission changes')
         screenshot('status-light')
         results.append('status shows manual mode independently from send permission')
         # Navigate using real sidebar buttons, then open device through row click.

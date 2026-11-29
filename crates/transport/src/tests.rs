@@ -19,23 +19,15 @@ fn metadata(bytes: &[u8]) -> Metadata {
         digest: shuttli_content::canonical_digest(Format::Text, bytes).unwrap(),
     }
 }
-#[test]
-fn legacy_rejection_details_are_utf8_bounded_and_cannot_inject_control_sequences() {
-    let reason = super::bounded_rejection(&format!("\x1b[31m{}\n", "拒绝".repeat(50)));
-    assert!(reason.len() <= 64);
-    assert!(!reason.chars().any(char::is_control));
-    assert!(FrameV2::Error { code: reason }.encode().is_ok());
-}
-
 #[tokio::test]
-async fn rejection_reasons_survive_both_wire_versions_and_both_transfer_stages() {
-    for version in [WireVersion::V1, WireVersion::V2] {
+async fn rejection_reasons_survive_both_transfer_stages() {
+    {
         for after_ready in [false, true] {
             let (mut sender, mut receiver) = tokio::io::duplex(4096);
             let bytes = b"synthetic rejection fixture";
             let meta = metadata(bytes);
             let transaction = tokio::spawn(async move {
-                send_live_version(
+                send_live(
                     &mut sender,
                     LiveOffer {
                         event: event(),
@@ -45,28 +37,24 @@ async fn rejection_reasons_survive_both_wire_versions_and_both_transfer_stages()
                     || true,
                     |_| Ok(()),
                     || {},
-                    version,
                 )
                 .await
             });
             assert!(matches!(
-                read_live_frame(&mut receiver, version).await.unwrap(),
+                read_frame(&mut receiver).await.unwrap(),
                 FrameV2::Offer { .. }
             ));
             if after_ready {
-                write_live_frame(&mut receiver, &FrameV2::Ready, version)
-                    .await
-                    .unwrap();
+                write_frame(&mut receiver, &FrameV2::Ready).await.unwrap();
                 let mut body = vec![0; bytes.len()];
                 receiver.read_exact(&mut body).await.unwrap();
                 assert_eq!(body, bytes);
             }
-            write_live_frame(
+            write_frame(
                 &mut receiver,
                 &FrameV2::Error {
                     code: "clipboard_unavailable".into(),
                 },
-                version,
             )
             .await
             .unwrap();
@@ -79,8 +67,8 @@ async fn rejection_reasons_survive_both_wire_versions_and_both_transfer_stages()
 }
 
 #[tokio::test]
-async fn both_wire_versions_share_offer_body_receipt_and_rejection() {
-    for version in [WireVersion::V1, WireVersion::V2] {
+async fn offer_body_receipt_and_rejection_share_one_exchange() {
+    {
         for accept in [false, true] {
             let (mut sender, mut receiver) = tokio::io::duplex(4096);
             let bytes = b"same live content";
@@ -88,7 +76,7 @@ async fn both_wire_versions_share_offer_body_receipt_and_rejection() {
             let stage = Arc::new(AtomicUsize::new(0));
             let stage_copy = stage.clone();
             let transaction = tokio::spawn(async move {
-                send_live_version(
+                send_live(
                     &mut sender,
                     LiveOffer {
                         event: event(),
@@ -100,11 +88,10 @@ async fn both_wire_versions_share_offer_body_receipt_and_rejection() {
                     || {
                         stage_copy.store(1, Ordering::SeqCst);
                     },
-                    version,
                 )
                 .await
             });
-            let meta = match read_live_frame(&mut receiver, version).await.unwrap() {
+            let meta = match read_frame(&mut receiver).await.unwrap() {
                 FrameV2::Offer { event: id, meta } => {
                     assert_eq!(id, event());
                     meta
@@ -113,12 +100,11 @@ async fn both_wire_versions_share_offer_body_receipt_and_rejection() {
             };
             assert_eq!(stage.load(Ordering::SeqCst), 0);
             if !accept {
-                write_live_frame(
+                write_frame(
                     &mut receiver,
                     &FrameV2::Error {
                         code: "denied".into(),
                     },
-                    version,
                 )
                 .await
                 .unwrap();
@@ -129,9 +115,7 @@ async fn both_wire_versions_share_offer_body_receipt_and_rejection() {
                 assert_eq!(stage.load(Ordering::SeqCst), 0);
                 continue;
             }
-            write_live_frame(&mut receiver, &FrameV2::Ready, version)
-                .await
-                .unwrap();
+            write_frame(&mut receiver, &FrameV2::Ready).await.unwrap();
             assert_eq!(
                 receive_body(&mut receiver, &meta, || true).await.unwrap(),
                 bytes
@@ -139,9 +123,7 @@ async fn both_wire_versions_share_offer_body_receipt_and_rejection() {
             assert_eq!(stage.load(Ordering::SeqCst), 1);
             // A completed payload is not success until the receiver commits and replies.
             assert!(!transaction.is_finished());
-            write_live_frame(&mut receiver, &FrameV2::Applied, version)
-                .await
-                .unwrap();
+            write_frame(&mut receiver, &FrameV2::Applied).await.unwrap();
             assert_eq!(transaction.await.unwrap().unwrap(), SendOutcome::Applied);
         }
     }
@@ -173,10 +155,10 @@ async fn partial_frames_timeouts_and_unknown_receipts_cannot_be_success() {
         FrameV2::HistoryChanged { revision: 7 }
     ));
     assert!(reader.is_idle());
-    for version in [WireVersion::V1, WireVersion::V2] {
+    {
         let (mut sender, mut receiver) = tokio::io::duplex(1024);
         let tx = tokio::spawn(async move {
-            send_live_version(
+            send_live(
                 &mut sender,
                 LiveOffer {
                     event: event(),
@@ -186,14 +168,11 @@ async fn partial_frames_timeouts_and_unknown_receipts_cannot_be_success() {
                 || true,
                 |_| Ok(()),
                 || {},
-                version,
             )
             .await
         });
-        read_live_frame(&mut receiver, version).await.unwrap();
-        write_live_frame(&mut receiver, &FrameV2::Ready, version)
-            .await
-            .unwrap();
+        read_frame(&mut receiver).await.unwrap();
+        write_frame(&mut receiver, &FrameV2::Ready).await.unwrap();
         let mut bytes = [0; 4];
         receiver.read_exact(&mut bytes).await.unwrap();
         drop(receiver); // Receiver may have committed; absence of ACK remains uncertain.
@@ -209,9 +188,11 @@ async fn notices_do_not_consume_ready_or_applied() {
     let tx = tokio::spawn(async move {
         send_live(
             &mut sender,
-            event(),
-            &metadata(b"body"),
-            b"body",
+            LiveOffer {
+                event: event(),
+                metadata: &metadata(b"body"),
+                body: b"body",
+            },
             || true,
             |_| {
                 seen.fetch_add(1, Ordering::SeqCst);
@@ -278,10 +259,10 @@ async fn invalid_bodies_and_revocation_are_rejected_before_commit() {
 
 #[tokio::test]
 async fn initial_denial_invalid_metadata_and_wrong_ready_do_not_send_bodies() {
-    for version in [WireVersion::V1, WireVersion::V2] {
+    {
         let (mut sender, mut receiver) = tokio::io::duplex(1024);
         assert_eq!(
-            send_live_version(
+            send_live(
                 &mut sender,
                 LiveOffer {
                     event: event(),
@@ -291,26 +272,22 @@ async fn initial_denial_invalid_metadata_and_wrong_ready_do_not_send_bodies() {
                 || false,
                 |_| Ok(()),
                 || panic!(),
-                version
             )
             .await
             .unwrap(),
             SendOutcome::NotOffered
         );
         assert!(
-            timeout(
-                Duration::from_millis(5),
-                read_live_frame(&mut receiver, version)
-            )
-            .await
-            .is_err()
+            timeout(Duration::from_millis(5), read_frame(&mut receiver))
+                .await
+                .is_err()
         );
         let meta = Metadata {
             digest: [0; 32],
             ..metadata(b"body")
         };
         assert_eq!(
-            send_live_version(
+            send_live(
                 &mut sender,
                 LiveOffer {
                     event: event(),
@@ -320,14 +297,13 @@ async fn initial_denial_invalid_metadata_and_wrong_ready_do_not_send_bodies() {
                 || true,
                 |_| Ok(()),
                 || panic!(),
-                version
             )
             .await
             .unwrap(),
             SendOutcome::NotOffered
         );
         let tx = tokio::spawn(async move {
-            send_live_version(
+            send_live(
                 &mut sender,
                 LiveOffer {
                     event: event(),
@@ -337,14 +313,11 @@ async fn initial_denial_invalid_metadata_and_wrong_ready_do_not_send_bodies() {
                 || true,
                 |_| Ok(()),
                 || panic!(),
-                version,
             )
             .await
         });
-        read_live_frame(&mut receiver, version).await.unwrap();
-        write_live_frame(&mut receiver, &FrameV2::Applied, version)
-            .await
-            .unwrap();
+        read_frame(&mut receiver).await.unwrap();
+        write_frame(&mut receiver, &FrameV2::Applied).await.unwrap();
         assert!(tx.await.unwrap().is_err());
     }
 }
@@ -404,4 +377,21 @@ async fn shared_history_response_validates_content_and_rechecks_revocation_per_c
         );
         task.await.unwrap().unwrap();
     }
+}
+
+#[tokio::test]
+async fn turn_reply_skips_unsolicited_notices_sent_before_the_reply() {
+    let (mut peer, mut own) = tokio::io::duplex(4096);
+    write_frame(&mut peer, &FrameV2::HistoryChanged { revision: 3 })
+        .await
+        .unwrap();
+    let reply = FrameV2::Receipt {
+        event: event(),
+        state: None,
+    };
+    write_frame(&mut peer, &reply).await.unwrap();
+    assert!(matches!(
+        read_turn_reply(&mut own, [1; 32], [2; 32]).await.unwrap(),
+        FrameV2::Receipt { event: e, state: None } if e == event()
+    ));
 }

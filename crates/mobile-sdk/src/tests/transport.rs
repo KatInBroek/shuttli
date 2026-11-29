@@ -938,19 +938,19 @@ async fn live_and_pull_interleave_in_both_identity_orders_without_forwarding_or_
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn original_v1_tls_peer_can_send_and_receive_with_app_cache_adapter() {
+async fn retired_v1_peer_is_listed_for_an_update_and_never_served() {
     let phone = Identity::generate().unwrap().0;
     let remote_identity = Identity::generate().unwrap().0;
     let source = remote_identity.id;
     let history = Arc::new(Mutex::new(MobileHistory::default()));
     history.lock().unwrap().enter_foreground();
-    let (stop, stop_rx) = watch::channel(false);
+    let (_stop, stop_rx) = watch::channel(false);
     let peers = Arc::new(Mutex::new(PeerDirectory::new(phone.id)));
     let context = SessionContext {
         identity: Arc::new(phone),
         name: "Peer".into(),
         epoch: peers.lock().unwrap().epoch(),
-        history: history.clone(),
+        history,
         peers: peers.clone(),
         results: Arc::new(Mutex::new(BTreeMap::new())),
         routes: Arc::new(tokio::sync::Mutex::new(BTreeMap::new())),
@@ -974,195 +974,32 @@ async fn original_v1_tls_peer_can_send_and_receive_with_app_cache_adapter() {
     write_hello(
         &mut remote,
         &Hello::V1 {
-            name: "Legacy peer".into(),
+            name: "Old laptop".into(),
             epoch: [3; 16],
         },
     )
     .await
     .unwrap();
-    assert!(matches!(
-        read_hello(&mut remote).await.unwrap(),
-        Hello::V1 { .. }
-    ));
-    write_live_frame(
-        &mut remote,
-        &FrameV2::Select { initiator: source },
-        WireVersion::V1,
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        read_live_frame(&mut remote, WireVersion::V1).await.unwrap(),
-        FrameV2::Select { .. }
-    ));
-    let previous = EventId {
-        origin: source,
-        epoch: [9; 16],
-        seq: 1,
-    };
-    let pulled = b"queried history content";
-    let pulled_meta = Metadata {
-        format: Format::Text,
-        size: pulled.len() as u64,
-        digest: shuttli_content::canonical_digest(Format::Text, pulled).unwrap(),
-    };
-    {
-        let mut cache = history.lock().unwrap();
-        let generation = cache.generation();
-        cache
-            .merge_page(
-                generation,
-                source,
-                shuttli_model::mobile::HistoryListResponse {
-                    source_epoch: previous.epoch,
-                    revision: 1,
-                    items: vec![HistorySummary {
-                        event: previous,
-                        metadata: pulled_meta,
-                        copied_at_ms: 1,
-                        body_available: true,
-                    }],
-                    next: None,
-                },
-                2,
-            )
-            .unwrap();
-        cache
-            .cache_body(generation, previous, pulled.to_vec())
-            .unwrap();
-        assert!(cache.body_available(previous));
-        assert!(!cache.live_receipt_available(previous));
-    }
-    write_live_frame(
-        &mut remote,
-        &FrameV2::Status { event: previous },
-        WireVersion::V1,
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        read_live_frame(&mut remote, WireVersion::V1).await.unwrap(),
-        FrameV2::Receipt { event: queried, state: Some(shuttli_model::sync::DeliveryState::Unknown) }
-            if queried == previous
-    ));
-    let event = EventId {
-        origin: source,
-        epoch: [3; 16],
-        seq: 1,
-    };
-    let bytes = b"v1 live content";
-    let meta = Metadata {
-        format: Format::Text,
-        size: bytes.len() as u64,
-        digest: shuttli_content::canonical_digest(Format::Text, bytes).unwrap(),
-    };
-    assert_eq!(
-        shuttli_transport::send_live_version(
-            &mut remote,
-            shuttli_transport::LiveOffer {
-                event,
-                metadata: &meta,
-                body: bytes
-            },
-            || true,
-            |_| Ok(()),
-            || {},
-            WireVersion::V1
-        )
-        .await
-        .unwrap(),
-        shuttli_transport::SendOutcome::Applied
-    );
-    assert_eq!(
-        &*history
-            .lock()
-            .unwrap()
-            .body_for_explicit_copy(event)
-            .unwrap(),
-        bytes
-    );
-    context
-        .peers
-        .lock()
-        .unwrap()
-        .directions(
-            source,
-            crate::peers::Directions {
-                send: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let command = test_command(&context.peers, source, Arc::from(&bytes[..]));
-    let own = command.event();
-    let route = context
-        .routes
-        .lock()
-        .await
-        .get(&source)
-        .unwrap()
-        .commands
-        .clone();
-    route.send(command).await.unwrap();
-    write_live_frame(&mut remote, &FrameV2::Poll, WireVersion::V1)
-        .await
-        .unwrap();
+    assert!(read_hello(&mut remote).await.is_err());
     assert!(
-        matches!(read_live_frame(&mut remote, WireVersion::V1).await.unwrap(), FrameV2::Offer { event: offered, .. } if offered == own)
-    );
-    write_live_frame(&mut remote, &FrameV2::Ready, WireVersion::V1)
-        .await
-        .unwrap();
-    assert_eq!(
-        shuttli_transport::receive_body(&mut remote, &meta, || true)
+        server
             .await
-            .unwrap(),
-        bytes
+            .unwrap()
+            .unwrap_err()
+            .contains("needs an update")
     );
-    write_live_frame(&mut remote, &FrameV2::Applied, WireVersion::V1)
-        .await
-        .unwrap();
-    timeout(Duration::from_secs(1), async {
-        while context.results.lock().unwrap().get(&(own, source)) != Some(&SendState::Applied) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    write_live_frame(&mut remote, &FrameV2::Status { event }, WireVersion::V1)
-        .await
-        .unwrap();
-    assert!(matches!(
-        read_live_frame(&mut remote, WireVersion::V1).await.unwrap(),
-        FrameV2::Receipt {
-            state: Some(shuttli_model::sync::DeliveryState::Applied),
-            ..
-        }
-    ));
-    history.lock().unwrap().clear();
-    write_live_frame(&mut remote, &FrameV2::Status { event }, WireVersion::V1)
-        .await
-        .unwrap();
-    assert!(matches!(
-        read_live_frame(&mut remote, WireVersion::V1).await.unwrap(),
-        FrameV2::Receipt {
-            state: Some(shuttli_model::sync::DeliveryState::Unknown),
-            ..
-        }
-    ));
-    let forged = EventId {
-        origin: context.identity.id,
-        ..previous
-    };
-    write_live_frame(
-        &mut remote,
-        &FrameV2::Status { event: forged },
-        WireVersion::V1,
-    )
-    .await
-    .unwrap();
-    assert_eq!(server.await.unwrap().unwrap_err(), "receipt owner mismatch");
-    stop.send(true).unwrap();
+    let directory = peers.lock().unwrap();
+    let listed = directory.direct();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, source);
+    assert_eq!(listed[0].name, "Old laptop");
+    assert!(!listed[0].online);
+    assert!(listed[0].capabilities.requires_update());
+    assert!(
+        directory.candidates().is_empty(),
+        "outdated peers are not redialled"
+    );
+    assert!(context.routes.try_lock().unwrap().is_empty());
 }
 
 fn test_command(
