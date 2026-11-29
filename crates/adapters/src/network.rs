@@ -524,6 +524,10 @@ async fn discover(s: Arc<Shared>, mut addresses: Vec<IpAddr>, refresh: Arc<tokio
         if update_roster {
             if let Ok(Ok(net)) = tokio::task::spawn_blocking(discovery::snapshot).await {
                 addresses = net.peers;
+                // Lets the application drop devices that left the tailnet.
+                let _ = s.events.try_send(NetworkEvent::Tailnet {
+                    members: net.members,
+                });
             }
         }
         for address in &addresses {

@@ -171,6 +171,14 @@ impl Store for SqlStore {
         self.db.execute("INSERT INTO peers(id,info) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET info=excluded.info",params![p.id,encoded(p)?]).map_err(err)?;
         Ok(())
     }
+    fn forget_peers(&mut self, ids: &[String]) -> Result<()> {
+        let tx = self.db.transaction().map_err(err)?;
+        for id in ids {
+            tx.execute("DELETE FROM peers WHERE id=?1", params![id])
+                .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
     fn reserve(&mut self, e: EventId) -> Result<bool> {
         if e.seq > i64::MAX as u64 {
             return Err("sequence exhausted".into());
@@ -349,6 +357,29 @@ mod tests {
             epoch: [2; 16],
             seq,
         }
+    }
+    #[test]
+    fn forgotten_peers_are_removed_and_others_kept() {
+        let dir = temp();
+        let mut store = SqlStore::open(&dir).unwrap();
+        for id in ["a", "b", "c"] {
+            store
+                .peer(&PeerInfo {
+                    id: id.repeat(64),
+                    name: id.into(),
+                    address: "100.64.0.1:45987".into(),
+                    online: false,
+                    capabilities: shuttli_model::mobile::Capabilities::desktop(),
+                })
+                .unwrap();
+        }
+        store
+            .forget_peers(&["a".repeat(64), "c".repeat(64)])
+            .unwrap();
+        let left: Vec<_> = store.peers().unwrap().into_iter().map(|p| p.name).collect();
+        assert_eq!(left, ["b"]);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn fresh_profile_defaults_to_automatic_and_explicit_manual_survives_restart() {

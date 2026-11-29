@@ -31,6 +31,8 @@ pub trait Store: Send {
     fn save_settings(&mut self, settings: &Settings) -> Result<()>;
     fn peers(&self) -> Result<Vec<PeerInfo>>;
     fn peer(&mut self, peer: &PeerInfo) -> Result<()>;
+    /// Drop stored device records; per-device permissions in settings are kept.
+    fn forget_peers(&mut self, ids: &[String]) -> Result<()>;
     /// Reservation persists replay high-water before accepting body bytes.
     fn reserve(&mut self, event: EventId) -> Result<bool>;
     /// Intent is durable before performing an OS write.
@@ -88,6 +90,10 @@ pub enum NetworkEvent {
         reply: SyncSender<Result<Option<DeliveryState>>>,
     },
     Peer(PeerInfo),
+    /// Every Tailscale address currently in the tailnet, online or not.
+    Tailnet {
+        members: Vec<std::net::IpAddr>,
+    },
     Offer {
         peer: DeviceId,
         event: EventId,

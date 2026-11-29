@@ -118,6 +118,24 @@ impl Service {
     pub async fn cleanup(&self) -> Result<()> {
         self.store.call(|s| s.clear()).await
     }
+    /// Removes device records only; per-device permissions stay in settings so a
+    /// device that comes back keeps them.
+    async fn forget_peers(&self, ids: Vec<String>) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let stored = ids.clone();
+        self.store.call(move |s| s.forget_peers(&stored)).await?;
+        let mut state = self.state.borrow_mut();
+        state.peers.retain(|p| !ids.contains(&p.id));
+        for id in &ids {
+            if let Ok(id) = parse_id(id) {
+                state.core.forget(id);
+            }
+        }
+        state.sequence += 1;
+        Ok(())
+    }
     pub async fn tick(&self) {
         if self.stopping.get() {
             return;
@@ -334,7 +352,54 @@ impl Service {
                 };
                 let _ = reply.send(result);
             }
+            NetworkEvent::Tailnet { members } => {
+                // An empty roster more likely means a bad snapshot than an empty tailnet.
+                if members.is_empty() {
+                    return Ok(());
+                }
+                let stale = self
+                    .state
+                    .borrow()
+                    .peers
+                    .iter()
+                    .filter(|p| {
+                        !p.online
+                            && p.address
+                                .parse::<std::net::SocketAddr>()
+                                .is_ok_and(|a| !members.contains(&a.ip()))
+                    })
+                    .map(|p| p.id.clone())
+                    .collect();
+                self.forget_peers(stale).await?;
+            }
             NetworkEvent::Peer(peer) => {
+                // A Tailscale address belongs to one node, so an online identity
+                // there supersedes offline records of other identities (reinstalls),
+                // whichever of the two events arrives first.
+                let superseded = |p: &PeerInfo| p.id != peer.id && p.address == peer.address;
+                let replaced = !peer.online
+                    && self
+                        .state
+                        .borrow()
+                        .peers
+                        .iter()
+                        .any(|p| p.online && superseded(p));
+                if replaced {
+                    // Cleanup is best effort; it must never block discovery.
+                    let _ = self.forget_peers(vec![peer.id.clone()]).await;
+                    return Ok(());
+                }
+                if peer.online {
+                    let stale = self
+                        .state
+                        .borrow()
+                        .peers
+                        .iter()
+                        .filter(|p| !p.online && superseded(p))
+                        .map(|p| p.id.clone())
+                        .collect();
+                    let _ = self.forget_peers(stale).await;
+                }
                 let p = peer.clone();
                 self.store.call(move |s| s.peer(&p)).await?;
                 let known = {
