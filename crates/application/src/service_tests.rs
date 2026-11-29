@@ -1136,6 +1136,20 @@ fn new_identity_at_same_tailnet_address_replaces_offline_records() {
 }
 
 #[test]
+fn old_identity_going_offline_after_its_replacement_is_forgotten() {
+    let h = Harness::new();
+    h.network.lock().unwrap().input.extend([
+        peer_at("03", "100.64.0.9:45987", true),
+        peer_at("04", "100.64.0.9:45987", true),
+        peer_at("03", "100.64.0.9:45987", false),
+        peer_at("02", "100.64.0.7:45987", false),
+    ]);
+    block_on(h.app.tick());
+    // 02 is offline at a different address and stays.
+    assert_eq!(device_ids(&h), ["02".repeat(32), "04".repeat(32)]);
+}
+
+#[test]
 fn offline_devices_that_left_the_tailnet_are_forgotten() {
     let h = Harness::new();
     let member: std::net::IpAddr = "100.64.0.10".parse().unwrap();

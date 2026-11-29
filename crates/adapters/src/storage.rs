@@ -359,6 +359,29 @@ mod tests {
         }
     }
     #[test]
+    fn forgotten_peers_are_removed_and_others_kept() {
+        let dir = temp();
+        let mut store = SqlStore::open(&dir).unwrap();
+        for id in ["a", "b", "c"] {
+            store
+                .peer(&PeerInfo {
+                    id: id.repeat(64),
+                    name: id.into(),
+                    address: "100.64.0.1:45987".into(),
+                    online: false,
+                    capabilities: shuttli_model::mobile::Capabilities::desktop(),
+                })
+                .unwrap();
+        }
+        store
+            .forget_peers(&["a".repeat(64), "c".repeat(64)])
+            .unwrap();
+        let left: Vec<_> = store.peers().unwrap().into_iter().map(|p| p.name).collect();
+        assert_eq!(left, ["b"]);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn fresh_profile_defaults_to_automatic_and_explicit_manual_survives_restart() {
         let dir = temp();
         {

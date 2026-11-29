@@ -373,18 +373,32 @@ impl Service {
                 self.forget_peers(stale).await?;
             }
             NetworkEvent::Peer(peer) => {
+                // A Tailscale address belongs to one node, so an online identity
+                // there supersedes offline records of other identities (reinstalls),
+                // whichever of the two events arrives first.
+                let superseded = |p: &PeerInfo| p.id != peer.id && p.address == peer.address;
+                let replaced = !peer.online
+                    && self
+                        .state
+                        .borrow()
+                        .peers
+                        .iter()
+                        .any(|p| p.online && superseded(p));
+                if replaced {
+                    // Cleanup is best effort; it must never block discovery.
+                    let _ = self.forget_peers(vec![peer.id.clone()]).await;
+                    return Ok(());
+                }
                 if peer.online {
-                    // A Tailscale address belongs to one node, so an authenticated
-                    // new identity there supersedes offline records (reinstalls).
                     let stale = self
                         .state
                         .borrow()
                         .peers
                         .iter()
-                        .filter(|p| p.id != peer.id && !p.online && p.address == peer.address)
+                        .filter(|p| !p.online && superseded(p))
                         .map(|p| p.id.clone())
                         .collect();
-                    self.forget_peers(stale).await?;
+                    let _ = self.forget_peers(stale).await;
                 }
                 let p = peer.clone();
                 self.store.call(move |s| s.peer(&p)).await?;
