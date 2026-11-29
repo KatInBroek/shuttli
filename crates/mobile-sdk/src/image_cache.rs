@@ -83,7 +83,7 @@ impl ImageCache {
     }
 
     pub fn put(&self, body: &[u8]) -> Result<CachedBody, String> {
-        if body.is_empty() || body.len() > 8 * 1024 * 1024 {
+        if body.is_empty() || body.len() > shuttli_content::MAX_BYTES {
             return Err("invalid image size".into());
         }
         let mut nonce = [0; 24];

@@ -257,7 +257,7 @@ fn daemon(dir: PathBuf) -> Result<u8, String> {
                 service.tick().await;
                 ticking.set(false);
             }));
-            next = Instant::now() + Duration::from_millis(500);
+            next = Instant::now() + shuttli_runtime::SERVICE_TICK;
         }
         shuttli_runtime::poll_tasks(&mut tasks);
         if service.stopping() {

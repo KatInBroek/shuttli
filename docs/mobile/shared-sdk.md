@@ -117,14 +117,13 @@ Android clipboard image exports have an independent bounded OS-use lifetime, des
 
 ## Protocol and API compatibility
 
-Wire v1 retains its original live messages and Poll/Idle ordering and works with desktop or mobile reception adapters. The current extension negotiates HELLO version 3 for live plus history operations; version 2 remains the earlier pull-only extension. The shared extension frame codec retains history operations and adds the original Poll/Idle/STATUS/Receipt operations. These versions describe protocol support, never device kind:
+Every client negotiates HELLO version 3 for live plus history operations; version 2 remains the earlier pull-only extension. One frame codec carries Poll/Idle/STATUS/Receipt, live transfers and history operations. These versions describe protocol support, never device kind. Wire v1 (releases before 0.1.2) is retired:
 
 - In current live-plus-history sessions, public-key identity order assigns request turns. Only one operation owns the byte stream at a time; Poll/Idle grants the other peer a turn. History requests yield between bodies, and change notices cannot replace READY or APPLIED. Session initiation and OS do not assign the turn.
-- A newer connector tries the extension first. A fresh v1 retry is allowed only after authenticated HELLO incompatibility/closure, with the same certificate identity checked again. TLS or identity failures never trigger downgrade.
-
-- All clients retain v1 live interoperability. History and peer hints additionally require negotiated extension support.
+- A connector sends HELLO version 3 once and never downgrades. A peer that closes after it is not retried with another version.
+- A received HELLO version 1 is authenticated and decoded only to identify the peer. It is never answered and opens no session; the peer is listed offline with the v1 capability set so every UI can ask for an update.
+- History and peer hints additionally require the negotiated capabilities.
 - Dispatch by version before strict parsing. Reject invalid lengths, fields and identity bindings.
-- Existing desktop-to-desktop fallback may use a fresh v1 connection only after an explicit version-incompatibility result, never after TLS/identity failure. A v1-only connection remains usable for live delivery and does not pretend to support history catch-up.
 - Version local IPC and FFI separately. Unknown receipt states cannot default to success.
 - Existing desktop OS confirmation/durable receipt requirements and bounded sender-scoped STATUS queries remain unchanged; history queries never create a delivery receipt or reapply a clipboard.
 - Negotiate history-list/get, peer-list, history-change and live-offer acceptance independently. A peer without `accept_live_offer` receives no unsolicited OFFER, and one without history capability cannot be queried. Unknown frames and older peers retain versioned behavior; a hint cannot create permission or bypass identity verification.
@@ -137,7 +136,7 @@ Wire v1 retains its original live messages and Poll/Idle ordering and works with
 | M02 | Minimal Swift/Kotlin calls into the same Rust code; thread/cancel/release tests, fixed toolchains/ABIs and review of generated unsafe boundaries. Public bindings cannot expose internal permits. |
 | M03 | Shared explicit import, local copy and live-plus-history contracts across core, application, ports, API and Wire v2; capability routing, permissions, replay, no-forwarding and old-desktop behavior. Every core coverage metric remains above 95%. |
 | M04 | Extract common adapters without changing desktop behavior, then assemble a mobile SDK with explicit capabilities and lifecycle. No desktop dependency leaks into mobile. |
-| M05 | Platform-neutral v1 regression with mobile and desktop receivers, phone probing, live plus history arbitration, explicit pull-only capability behavior, disconnect results and policy handling, testable without mobile UI. |
+| M05 | Platform-neutral live regression with mobile and desktop receivers, phone probing, live plus history arbitration, explicit pull-only capability behavior, disconnect results and policy handling, testable without mobile UI. |
 | M06 | Traceable desktop/SDK/wire/mobile version matrix and independent release evidence for each platform. |
 | M07 | Authenticated history list/get and change hints over existing retained local history with current-policy rechecks; offline-phone catch-up, newly granted access to older retained copies, live increments, multi-source merge, no-forwarding, revoked consent, eviction and partial-history tests. |
 

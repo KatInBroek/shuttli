@@ -35,6 +35,11 @@ pub fn block_on<T>(future: impl Future<Output = T>) -> T {
         }
     }
 }
+/// Interval at which hosts drive `Service::tick`: clipboard observation and
+/// network events (incoming offers wait for it). An idle tick only checks a
+/// cached clipboard generation and an empty queue, so a short interval keeps
+/// end-to-end latency low without measurable cost.
+pub const SERVICE_TICK: std::time::Duration = std::time::Duration::from_millis(100);
 pub type Task<'a> = Pin<Box<dyn Future<Output = ()> + 'a>>;
 pub fn poll_tasks(tasks: &mut Vec<Task<'_>>) {
     let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));

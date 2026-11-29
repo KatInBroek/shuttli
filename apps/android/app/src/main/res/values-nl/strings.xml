@@ -89,8 +89,7 @@
     <string name="device_permissions_help">Kies welke apparaten naar deze telefoon kunnen verzenden en ervan ontvangen.</string>
     <string name="device_details">Apparaatdetails</string>
     <string name="connection">Verbinding</string>
-    <string name="receiving">Ontvangen</string>
-    <string name="sending">Verzenden</string>
+    <string name="sync">Synchronisatie</string>
     <string name="receive_help">Ontvang nieuwe kopieën en haal recente geschiedenis op terwijl deze app open is. Kopieën blijven in de app totdat je op Kopiëren tikt.</string>
     <string name="send_help">Plakken en Verzenden zijn handmatig. Als dit apparaat mag ontvangen, kan het ook bewaarde kopieën van deze telefoon ophalen en uw verbonden apparaten ontdekken.</string>
     <string name="device_fingerprint">Apparaatvingerafdruk</string>
@@ -106,7 +105,7 @@
     <string name="language">Taal</string>
     <string name="system_language">Systeemstandaard</string>
     <string name="send_partial">Sommige apparaten hebben niet bevestigd; controleer hun status</string>
-    <string name="history_unsupported">Werk de client op dit apparaat bij om geschiedenis op te halen</string>
+    <string name="history_unsupported">Werk Shuttli op dit apparaat bij om te synchroniseren</string>
     <string name="device_can_receive">%1$d apparaat kan ontvangen</string>
     <string name="history_empty_filtered">Geen overeenkomende kopieën</string>
     <string name="history_empty_filtered_help">Geen recente kopieën komen overeen met dit filter.</string>

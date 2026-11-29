@@ -11,47 +11,21 @@ use std::{
 };
 
 pub const MAX_CONTROL_FRAME_BYTES: usize = 16_384;
-
-/// The original live protocol, independent of the receiving platform.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum FrameV1 {
-    Offer {
-        event: EventId,
-        meta: Metadata,
-    },
-    Ready,
-    Applied,
-    Error {
-        message: String,
-    },
-    Select {
-        initiator: DeviceId,
-    },
-    Status {
-        event: EventId,
-    },
-    Receipt {
-        event: EventId,
-        state: Option<shuttli_model::sync::DeliveryState>,
-    },
-    Poll,
-    Idle,
-}
+/// TCP port of the application listener on the Tailscale interface.
+pub const PORT: u16 = 45987;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hello {
-    V1 {
-        name: String,
-        epoch: [u8; 16],
-    },
+    /// The retired first protocol. It is still recognized, never answered, so
+    /// an old peer can be reported as needing an update instead of failing
+    /// silently.
+    V1 { name: String, epoch: [u8; 16] },
     V2 {
         name: String,
         epoch: [u8; 16],
         capabilities: Capabilities,
     },
-    /// Live operations plus history extensions. Version 2 was pull-only;
-    /// version 1 remains the compatibility baseline for live synchronization.
+    /// Live operations plus history extensions. Version 2 is pull-only.
     V3 {
         name: String,
         epoch: [u8; 16],
@@ -266,12 +240,14 @@ impl FrameV2 {
                 Err("invalid receipt state")
             }
             Self::Offer { event, meta }
-                if event.seq == 0 || meta.size == 0 || meta.size > 8 * 1024 * 1024 =>
+                if event.seq == 0
+                    || meta.size == 0
+                    || meta.size > shuttli_model::sync::MAX_CONTENT_BYTES =>
             {
                 Err("invalid offer")
             }
             Self::HistoryBody { event, metadata }
-                if event.seq == 0 || metadata.size > 8 * 1024 * 1024 =>
+                if event.seq == 0 || metadata.size > shuttli_model::sync::MAX_CONTENT_BYTES =>
             {
                 Err("invalid history body")
             }

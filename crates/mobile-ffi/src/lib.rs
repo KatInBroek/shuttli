@@ -395,7 +395,10 @@ impl MobileSession {
                     .map(|peer| {
                         let history = self.history.lock().expect("mobile history lock");
                         let freshness = history.source(peer.id);
-                        let activity = if !peer.directions.receive || !history.query_enabled() {
+                        // A peer on the retired protocol can only be fixed by updating it.
+                        let activity = if peer.capabilities.requires_update() {
+                            MobileHistoryActivity::Unsupported
+                        } else if !peer.directions.receive || !history.query_enabled() {
                             MobileHistoryActivity::Paused
                         } else if !peer.online {
                             MobileHistoryActivity::Unavailable
@@ -539,7 +542,10 @@ impl MobileSession {
     }
 
     pub fn send_text(&self, text: String) -> u32 {
-        if text.is_empty() || text.len() > 1024 * 1024 || text.chars().any(|c| c == '\0') {
+        if text.is_empty()
+            || text.len() > shuttli_content::MAX_TEXT_BYTES
+            || text.chars().any(|c| c == '\0')
+        {
             return 0;
         }
         self.send_payload(Format::Text, text.into_bytes().into())

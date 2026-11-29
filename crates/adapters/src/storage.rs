@@ -359,6 +359,18 @@ mod tests {
         }
     }
     #[test]
+    fn records_from_before_capabilities_are_not_marked_as_needing_an_update() {
+        let old: PeerInfo = serde_json::from_str(
+            r#"{"id":"aa","name":"Old","address":"100.64.0.1:45987","online":false}"#,
+        )
+        .unwrap();
+        assert!(!old.needs_update);
+        assert!(
+            old.capabilities.requires_update(),
+            "legacy default capabilities"
+        );
+    }
+    #[test]
     fn forgotten_peers_are_removed_and_others_kept() {
         let dir = temp();
         let mut store = SqlStore::open(&dir).unwrap();
@@ -371,6 +383,7 @@ mod tests {
                     online: false,
                     capabilities: shuttli_model::mobile::Capabilities::desktop(),
                     sends_here: None,
+                    needs_update: false,
                 })
                 .unwrap();
         }

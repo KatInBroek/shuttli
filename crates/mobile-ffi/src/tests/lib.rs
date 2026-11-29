@@ -226,6 +226,22 @@ fn device_status_distinguishes_unsupported_offline_and_disabled_history() {
         session.device_rows()[0].history_activity,
         MobileHistoryActivity::Unsupported
     ));
+    // A peer on the retired protocol only recovers by updating, offline or not.
+    peers.lock().unwrap().disconnected(id);
+    assert!(matches!(
+        session.device_rows()[0].history_activity,
+        MobileHistoryActivity::Unsupported
+    ));
+    peers
+        .lock()
+        .unwrap()
+        .observed_direct(
+            id,
+            "Current".into(),
+            "100.64.0.2:45987".into(),
+            shuttli_model::mobile::Capabilities::live(),
+        )
+        .unwrap();
     peers.lock().unwrap().disconnected(id);
     assert!(matches!(
         session.device_rows()[0].history_activity,

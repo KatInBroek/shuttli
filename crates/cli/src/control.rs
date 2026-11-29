@@ -59,13 +59,27 @@ pub fn run(args: &[String], api: &mut impl ControlApi) -> Output {
                 status.settings.automatic,
                 status.last_error.as_deref().unwrap_or("none")
             ),
+            Answer::Devices { devices, .. } if devices.is_empty() => {
+                "No devices discovered yet. Check that Tailscale is connected, then run `shuttli refresh`.".into()
+            }
             Answer::Devices { devices, settings } => devices
                 .iter()
                 .map(|p| {
                     let policy = settings.peers.get(&p.id).cloned().unwrap_or_default();
                     format!(
-                        "{}\n  {} {} | send={} receive={}",
-                        p.id, p.name, p.address, policy.send, policy.receive
+                        "{}\n  {} {} | {} | send={} receive={}",
+                        p.id,
+                        p.name,
+                        p.address,
+                        if p.needs_update {
+                            "needs an update to sync"
+                        } else if p.online {
+                            "online"
+                        } else {
+                            "offline"
+                        },
+                        policy.send,
+                        policy.receive
                     )
                 })
                 .collect::<Vec<_>>()
@@ -93,6 +107,18 @@ pub fn run(args: &[String], api: &mut impl ControlApi) -> Output {
                 })
                 .collect::<Vec<_>>()
                 .join("\n"),
+            Answer::Settings { settings } => format!(
+                "Send: {} | Receive: {} | Automatic: {}\nText: {} | Images: {} | Notifications: {}\nHistory: {:?}, limit {}\nDevice permissions configured: {}",
+                settings.send,
+                settings.receive,
+                settings.automatic,
+                settings.text,
+                settings.png,
+                settings.notifications,
+                settings.history,
+                settings.history_limit,
+                settings.peers.len()
+            ),
             _ => serde_json::to_string_pretty(&answer).unwrap_or_default(),
         }
     };

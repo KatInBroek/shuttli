@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -95,7 +96,14 @@ private fun HistoryPage(data: UiSnapshot, state: MobileAppState) {
         }
     }
     val rows = data.history.filter { filter == 0 || filter == 1 && it.isLocal || filter == 2 && it.kind == MobileContentKind.IMAGE }
-    LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val listState = rememberLazyListState()
+    // Keyed items keep the previous first row anchored when a newer copy is
+    // prepended. Follow new arrivals while the user is at the top of the list.
+    val newest = rows.firstOrNull()?.eventKey
+    LaunchedEffect(newest) {
+        if (newest != null && listState.firstVisibleItemIndex <= 2) listState.animateScrollToItem(0)
+    }
+    LazyColumn(state = listState, contentPadding = PaddingValues(top = 6.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (data.status != "connected") item {
             Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(14.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -158,8 +166,8 @@ private fun HistoryCard(row: MobileHistoryRow, data: UiSnapshot, state: MobileAp
                 Button(onClick = { state.copyToPhone(row) }, enabled = body != null, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
                     Icon(AppIcon.Copy.vector, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text(stringResource(R.string.copy_to_phone))
                 }
-                if (data.actionEvent == row.eventKey && data.actionStatus != null) {
-                    Text(actionText(data.actionStatus), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 8.dp))
+                data.actionStatus?.takeIf { data.actionEvent == row.eventKey && it in COPY_RESULTS }?.let {
+                    Text(actionText(it), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 8.dp))
                 }
                 if (row.isLocal) TextButton(onClick = { state.resend(row) }, enabled = body != null && data.devices.any { it.online && it.send }) {
                     Text(stringResource(R.string.send_again))
@@ -219,7 +227,7 @@ private fun SendPanel(data: UiSnapshot, state: MobileAppState, activity: Activit
                     Text(stringResource(if (data.draft == null) R.string.paste_clipboard else R.string.send_to_devices))
                 }
             }
-            data.actionStatus?.let { Text(actionText(it), style = MaterialTheme.typography.bodySmall) }
+            data.actionStatus?.takeIf { it !in COPY_RESULTS }?.let { Text(actionText(it), style = MaterialTheme.typography.bodySmall) }
         }
     }
     if (showTargets) AlertDialog(onDismissRequest = { showTargets = false }, title = { Text(stringResource(R.string.send_targets)) },
@@ -261,8 +269,8 @@ private fun DevicesPage(data: UiSnapshot, onSelect: (String) -> Unit) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(device.name, style = MaterialTheme.typography.titleMedium)
-                        Text(stringResource(if (device.online) R.string.device_online else R.string.device_offline), style = MaterialTheme.typography.bodySmall)
-                        Text(historyActivityText(device.historyActivity), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(stringResource(if (device.online) R.string.device_online else R.string.device_offline) + " · " + historyActivityText(device.historyActivity),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Icon(AppIcon.Chevron.vector, stringResource(R.string.device_details))
                 }
@@ -277,17 +285,16 @@ private fun DeviceDetail(device: MobileDeviceRow, state: MobileAppState, onBack:
     PageHeader(device.name, onBack)
     LazyColumn(verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
         item { SettingsSection(stringResource(R.string.connection)) {
-            Text(stringResource(if (device.online) R.string.device_online else R.string.device_offline), style = MaterialTheme.typography.titleSmall)
-            Text(historyActivityText(device.historyActivity), style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(if (device.online) R.string.device_online else R.string.device_offline) + " · " + historyActivityText(device.historyActivity),
+                style = MaterialTheme.typography.titleSmall)
             Text(device.endpoint, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
             if (device.checkedAtMs > 0uL) Text(stringResource(R.string.history_checked, time(device.checkedAtMs)), style = MaterialTheme.typography.bodySmall)
             if (device.historyPartial) Text(stringResource(R.string.history_partial), style = MaterialTheme.typography.bodySmall)
         } }
-        item { SettingsSection(stringResource(R.string.receiving)) {
+        item { SettingsSection(stringResource(R.string.sync)) {
             SettingToggle(stringResource(R.string.receive_from_device), device.receive) { state.setDirections(device, receive = it) }
             Text(stringResource(R.string.receive_help), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } }
-        item { SettingsSection(stringResource(R.string.sending)) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             SettingToggle(stringResource(R.string.send_to_device), device.send) { if (it) confirm = true else state.setDirections(device, send = false) }
             Text(stringResource(R.string.send_help), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } }
@@ -393,6 +400,8 @@ private fun SettingsPage(data: UiSnapshot, state: MobileAppState, activity: Acti
 }
 
 private const val PRIVACY_POLICY_URL = "https://katinbroek.github.io/shuttli/privacy"
+/** Results of copying one history item; they show on that item's card only. */
+private val COPY_RESULTS = setOf("copied_to_phone", "copy_uncertain")
 
 private fun time(value: ULong): String = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(value.toLong()))
 

@@ -107,7 +107,7 @@
 "unsupported_text" = "Text is too large or unsupported";
 "send_partial" = "Some devices did not confirm; check their status";
 
-"history_unsupported" = "History queries require a newer client on this device";
+"history_unsupported" = "Update Shuttli on this device to sync";
 "device_can_receive" = "%d device can receive";
 "history_empty_filtered" = "No matching copies";
 "history_empty_filtered_help" = "No recent copies match this filter.";

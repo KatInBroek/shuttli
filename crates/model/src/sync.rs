@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 
 pub type DeviceId = [u8; 32];
 pub type Digest = [u8; 32];
+/// Largest clipboard body any platform sends, receives or retains.
+pub const MAX_CONTENT_BYTES: u64 = 8 * 1024 * 1024;
+/// Largest text body. Text is bounded by both limits.
+pub const MAX_TEXT_BYTES: u64 = 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct EventId {
     pub origin: DeviceId,
@@ -43,7 +48,7 @@ impl Default for PeerPolicy {
             receive: true,
             text: true,
             png: true,
-            max_bytes: 8 * 1024 * 1024,
+            max_bytes: MAX_CONTENT_BYTES,
             quiet: false,
             history: None,
         }
@@ -101,7 +106,10 @@ impl Settings {
             && self.history_bytes <= 1024 * 1024 * 1024
             && self.history_memory_bytes <= 64 * 1024 * 1024
             && self.peers.len() <= 256
-            && self.peers.values().all(|p| p.max_bytes <= 8 * 1024 * 1024)
+            && self
+                .peers
+                .values()
+                .all(|p| p.max_bytes <= MAX_CONTENT_BYTES)
     }
     pub fn closed() -> Self {
         Self {
@@ -147,6 +155,10 @@ pub struct PeerInfo {
     /// notices (sent only while its sending to us is allowed). `None` = unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sends_here: Option<bool>,
+    /// Set only when this peer actually greeted us with the retired v1 protocol.
+    /// Old records without capabilities must not be mistaken for that.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub needs_update: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipboardStamp {

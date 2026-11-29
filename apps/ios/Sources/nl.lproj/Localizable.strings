@@ -107,7 +107,7 @@
 "unsupported_text" = "Tekst te groot of niet ondersteund";
 "send_partial" = "Sommige apparaten hebben niet bevestigd; controleer hun status";
 
-"history_unsupported" = "Werk de client op dit apparaat bij om geschiedenis op te halen";
+"history_unsupported" = "Werk Shuttli op dit apparaat bij om te synchroniseren";
 "device_can_receive" = "%d apparaat kan ontvangen";
 "history_empty_filtered" = "Geen overeenkomende kopieën";
 "history_empty_filtered_help" = "Geen recente kopieën komen overeen met dit filter.";

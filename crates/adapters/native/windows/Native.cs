@@ -78,7 +78,14 @@ partial class Native {
         s.Flush();
     }
     static string Call(string profile, string request) {
-        using(var pipe = new NamedPipeClientStream(".",PipeName(profile),PipeDirection.InOut,PipeOptions.Asynchronous,TokenImpersonationLevel.Identification)) {
+        // Fail at once when no agent listens instead of waiting out the connect timeout.
+        string name=PipeName(profile);
+        bool listening=false;
+        try {
+            foreach(string existing in Directory.GetFiles(@"\\.\pipe\")) if(String.Equals(Path.GetFileName(existing),name,StringComparison.OrdinalIgnoreCase)) {listening=true;break;}
+        } catch(ArgumentException) {listening=true;} // another program's pipe name broke enumeration; let Connect decide
+        if(!listening) throw new IOException("agent is not running");
+        using(var pipe = new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous,TokenImpersonationLevel.Identification)) {
             pipe.Connect(2500);
             uint session;
             if(!GetNamedPipeServerSessionId(pipe.SafePipeHandle.DangerousGetHandle(),out session) || session != Session) throw new IOException("Pipe server session mismatch");

@@ -107,7 +107,7 @@
 "unsupported_text" = "Text zu groß oder nicht unterstützt";
 "send_partial" = "Einige Geräte haben nicht bestätigt; prüfen Sie ihren Status";
 
-"history_unsupported" = "Für Verlaufsabfragen benötigt dieses Gerät einen neueren Client";
+"history_unsupported" = "Aktualisiere Shuttli auf diesem Gerät, um zu synchronisieren";
 "device_can_receive" = "%d Gerät kann empfangen";
 "history_empty_filtered" = "Keine passenden Kopien";
 "history_empty_filtered_help" = "Keine aktuellen Kopien entsprechen diesem Filter.";

@@ -68,6 +68,9 @@ pub struct Status {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceCounts {
     pub discovered: usize,
+    /// Online peers that can sync (not waiting for an update).
+    #[serde(default)]
+    pub online: usize,
     pub send: usize,
     pub receive: usize,
 }

@@ -33,10 +33,16 @@ impl ControlApi for Remote {
             // The helper bounds connection, frame size and read/write durations.
             let output = child.wait_with_output().map_err(|e| e.to_string())?;
             if !output.status.success() {
-                return Err(format!(
-                    "agent unavailable: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ));
+                let detail = String::from_utf8_lossy(&output.stderr);
+                if detail.contains("agent is not running") {
+                    if dir.join("stopped").is_file() {
+                        return Ok(Answer::Stopped);
+                    }
+                    return Err(
+                        "agent is not running; start `shuttli ui` or `shuttli daemon`".into(),
+                    );
+                }
+                return Err(format!("agent unavailable: {}", detail.trim()));
             }
             serde_json::from_slice(&output.stdout).map_err(|_| "invalid agent response".into())
         }
@@ -67,6 +73,12 @@ fn ui(dir: PathBuf) -> Result<u8, String> {
 }
 fn daemon(dir: PathBuf) -> Result<u8, String> {
     let _lock = files::instance_lock(&dir)?;
+    // A previous explicit quit no longer applies once an agent runs again.
+    match std::fs::remove_file(dir.join("stopped")) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
     let identity = identity::load(&dir)?;
     let id = identity.id;
     let epoch = shuttli_adapters::random_epoch()?;
@@ -133,6 +145,17 @@ fn daemon(dir: PathBuf) -> Result<u8, String> {
         "{} Windows agent ready; user/session named pipe available",
         shuttli_brand::NAME
     );
+    let flush = |input: &mut std::process::ChildStdin| -> Result<(), String> {
+        while let Ok((id, answer)) = reply_rx.try_recv() {
+            serde_json::to_writer(&mut *input, &serde_json::json!({"id":id,"answer":answer}))
+                .map_err(|e| e.to_string())?;
+            input
+                .write_all(b"\n")
+                .and_then(|_| input.flush())
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    };
     let result = (|| {
         loop {
             if ipc.try_wait().map_err(|e| e.to_string())?.is_some() {
@@ -164,29 +187,49 @@ fn daemon(dir: PathBuf) -> Result<u8, String> {
                     service.tick().await;
                     ticking.set(false);
                 }));
-                next = Instant::now() + Duration::from_millis(500);
+                next = Instant::now() + shuttli_runtime::SERVICE_TICK;
             }
             shuttli_runtime::poll_tasks(&mut tasks);
-            while let Ok((id, answer)) = reply_rx.try_recv() {
-                serde_json::to_writer(&mut input, &serde_json::json!({"id":id,"answer":answer}))
-                    .map_err(|e| e.to_string())?;
-                input
-                    .write_all(b"\n")
-                    .and_then(|_| input.flush())
-                    .map_err(|e| e.to_string())?;
-            }
+            flush(&mut input)?;
             if service.stopping() {
                 break;
             }
             std::thread::park_timeout(Duration::from_millis(20));
         }
+        // Stop accepting new requests, finish already-started effects and keep
+        // delivering their replies. Preferences and login registration persist.
+        files::atomic_write(&dir.join("stopped"), b"explicit quit\n")?;
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !tasks.is_empty() && Instant::now() < deadline {
+        let mut cleanup: Vec<shuttli_runtime::Task<'_>> = Vec::new();
+        let mut cleaning = false;
+        while Instant::now() < deadline {
+            while let Ok((id, _)) = rx.try_recv() {
+                let _ = reply_tx.send((
+                    id,
+                    Answer::Error {
+                        message: "agent is stopping".into(),
+                    },
+                ));
+            }
             shuttli_runtime::poll_tasks(&mut tasks);
+            if tasks.is_empty() && !cleaning {
+                cleaning = true;
+                let service = &service;
+                cleanup.push(Box::pin(async move {
+                    if let Err(error) = service.cleanup().await {
+                        eprintln!("history cleanup: {error}");
+                    }
+                }));
+            }
+            shuttli_runtime::poll_tasks(&mut cleanup);
+            flush(&mut input)?;
+            if cleaning && cleanup.is_empty() {
+                break;
+            }
             std::thread::park_timeout(Duration::from_millis(10));
         }
+        drop(cleanup);
         drop(tasks);
-        shuttli_runtime::block_on(service.cleanup())?;
         // Give the bounded pipe writer time to deliver the final quit response.
         std::thread::sleep(Duration::from_millis(100));
         Ok(0)
