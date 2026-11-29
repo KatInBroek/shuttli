@@ -81,3 +81,11 @@ on an Android emulator and kept outside the repository.
   for 14 consecutive days.
 - App Review and Play review need a way to exercise the app: Shuttli requires Tailscale and a desktop peer,
   so review notes must explain the setup or provide a demonstration video.
+
+## Desktop releases
+
+Windows and Linux packages are published by the `desktop-release` workflow. Bump `version` in the
+workspace `Cargo.toml` on `main`, then run the workflow from the Actions tab (or push the matching
+`v<version>` tag). It builds both packages, publishes them as the latest release `v<version>` with
+`SHA256SUMS` and build metadata, and deletes older releases; their git tags are kept.
+

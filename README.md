@@ -12,10 +12,11 @@ Peer-to-peer clipboard sync with per-device permissions and verified delivery.
 | --- | --- |
 | Ubuntu 24.04+ · Intel/AMD 64-bit | `.deb` installer |
 | Windows 10/11 · Intel/AMD 64-bit | Portable ZIP; open `shuttli-ui.exe` after extraction |
-| Android 10+ · ARM64 / x86_64 | Debug-signed test APK; unsigned release APK/AAB for external signing |
-| iOS 16+ · iPhone / iPad | Unsigned device IPA; sign for your device before installation |
 
 [Ubuntu installation](docs/install/ubuntu.md) · [Windows installation](docs/install/windows.md) · [Android](docs/mobile/android.md) · [iOS signing and installation](docs/mobile/ios.md) · [Store releases](docs/mobile/release.md)
+
+The release page keeps only the latest version. Android and iOS are distributed through the app stores, or
+built from source (see the Android and iOS guides).
 
 **App stores:** the mobile apps are listed as *Shuttli Clipboard*. They are in internal testing on Google Play and
 TestFlight; public availability follows store review. See [Store releases](docs/mobile/release.md).
